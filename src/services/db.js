@@ -1,0 +1,1277 @@
+// Supabase-backed data layer (Phase 2 — Stage A: Catalog Read + Auth).
+import { supabase } from "../lib/supabase.js"
+
+export const ORG = "jacoh-step"
+export const categories = [
+  "Sneakers",
+  "Running & Athletic",
+  "Sandals & Slippers",
+  "Boots",
+  "Formal & Casual",
+  "Kids",
+]
+export const colors = [
+  "Black",
+  "White",
+  "Gray",
+  "Beige",
+  "Brown",
+  "Tan",
+  "Red",
+  "Maroon",
+  "Navy",
+  "Blue",
+  "Green",
+  "Olive",
+  "Pink",
+  "Yellow",
+  "Orange",
+  "Multicolor",
+]
+export const colorHex = {
+  Black: "#19191b",
+  White: "#ffffff",
+  Gray: "#8b8b90",
+  Beige: "#d7c5a4",
+  Brown: "#704a31",
+  Tan: "#bd9067",
+  Red: "#d54342",
+  Maroon: "#641b33",
+  Navy: "#202d51",
+  Blue: "#4379bc",
+  Green: "#508555",
+  Olive: "#777b40",
+  Pink: "#d990aa",
+  Yellow: "#e9c64c",
+  Orange: "#dd7e36",
+  Multicolor: "conic-gradient(#641b33,#d9822b,#8fa05a,#4379bc,#641b33)",
+}
+
+export const hash = (value) => {
+  let h = 2166136261
+  for (const c of String(value || ""))
+    h = Math.imul(h ^ c.charCodeAt(0), 16777619)
+  return (h >>> 0).toString(16)
+}
+
+export const generation = (value) => {
+  const year =
+    typeof value === "string" && value.includes("-")
+      ? new Date(value + "T00:00:00").getFullYear()
+      : Number(value)
+  return year >= 1997 && year <= 2012
+    ? "Gen Z"
+    : year >= 1981 && year <= 1996
+      ? "Millennial"
+      : "Other"
+}
+
+const STAGE_B_MSG = "Coming in Stage B: Supabase write support is not enabled yet."
+
+const store = {
+  organization: [],
+  staff: [],
+  customers: [],
+  categories: [],
+  brands: [],
+  suppliers: [],
+  products: [],
+  productVariants: [],
+  stockMovements: [],
+  transactions: [],
+  transactionItems: [],
+  orderStatusHistory: [],
+  refunds: [],
+  suppliers: [],
+  inventoryBatches: [],
+  reviews: [],
+  inquiries: [],
+  activityLogs: [],
+  companySyncLog: [],
+  stockOrders: [],
+  stockOrderItems: [],
+  stockOrderHistory: [],
+  stockReceived: [],
+}
+
+let activeOrgId = null
+
+async function fetchAll(table, orgId, orderCol = "created_at") {
+  const rows = []
+  let from = 0
+  const pageSize = 1000
+  const MAX_PAGES = 50
+  const MAX_ROWS = 20000
+  let pages = 0
+  let lastFirstId = null
+  while (pages < MAX_PAGES && rows.length < MAX_ROWS) {
+    pages++
+    let query = supabase.from(table).select("*").range(from, from + pageSize - 1)
+    if (orgId) query = query.eq("organization_id", orgId)
+    if (orderCol) query = query.order(orderCol, { ascending: true })
+    const { data, error } = await query
+    if (error) throw new Error(`${table}: ${error.message}`)
+    if (!data?.length) break
+    if (data[0]?.id && data[0].id === lastFirstId) {
+      console.warn(`[db] fetchAll(${table}) stopped: repeated page at offset ${from}`)
+      break
+    }
+    lastFirstId = data[0]?.id || null
+    rows.push(...data)
+    if (data.length < pageSize) break
+    from += pageSize
+  }
+  if (pages >= MAX_PAGES || rows.length >= MAX_ROWS) {
+    console.warn(`[db] fetchAll(${table}) hit safety cap: ${rows.length} rows in ${pages} pages`)
+  }
+  console.info(`[db] fetchAll(${table}): ${rows.length} rows in ${pages} page(s)`)
+  return rows.slice(0, MAX_ROWS)
+}
+
+export async function seed() {
+  const slug = import.meta.env.VITE_ORG_SLUG || ORG
+  const { data: orgRows, error: orgErr } = await supabase
+    .from("organizations")
+    .select("*")
+    .eq("slug", slug)
+    .limit(1)
+  if (orgErr) throw new Error(`organizations: ${orgErr.message}`)
+  const org = orgRows?.[0]
+  if (!org) throw new Error(`Organization "${slug}" not found in Supabase.`)
+  activeOrgId = org.id
+
+  const [catRows, brandRows, prodRows, imgRows, varRows, revRows, custRows] =
+    await Promise.all([
+      fetchAll("categories", org.id),
+      fetchAll("brands", org.id),
+      fetchAll("products", org.id),
+      fetchAll("product_images", org.id, "sort_order"),
+      fetchAll("product_variants", org.id),
+      fetchAll("reviews", org.id),
+      fetchAll("customers", org.id).catch((err) => {
+        console.error("[db] fetchAll(customers) failed:", err)
+        return []
+      }),
+    ])
+
+  store.customers = custRows.map((c) => ({
+    id: c.id,
+    organizationId: c.organization_id,
+    profileId: c.profile_id || null,
+    firstName: c.first_name || "",
+    lastName: c.last_name || "",
+    email: c.email || "",
+    phone: c.phone || "",
+    address: c.address || "",
+    city: c.city || "",
+    province: c.province || "",
+    type: c.type || (c.is_walk_in ? "Walk-in" : "Registered"),
+    isWalkIn: Boolean(c.is_walk_in),
+    status: c.status || "active",
+    createdAt: c.created_at,
+  }))
+
+  await loadOrderData(org.id)
+
+  store.organization = [
+    {
+      id: org.id,
+      organizationId: org.id,
+      slug: org.slug,
+      name: org.name,
+      businessName: org.business_name || org.name,
+      tagline: org.tagline || "",
+      address: org.address || "",
+      phone: org.phone || "",
+      email: org.email || "",
+      status: org.status,
+      settings: org.settings || {},
+      createdAt: org.created_at,
+      updatedAt: org.updated_at,
+    },
+  ]
+
+  store.categories = catRows.map((c) => ({
+    id: c.id,
+    organizationId: c.organization_id,
+    name: c.name,
+    createdAt: c.created_at,
+    updatedAt: c.updated_at,
+  }))
+
+  store.brands = brandRows.map((b) => ({
+    id: b.id,
+    organizationId: b.organization_id,
+    name: b.name,
+    description: b.description || "",
+    logo: b.logo_path || b.name,
+    status: b.status,
+    createdAt: b.created_at,
+    updatedAt: b.updated_at,
+  }))
+
+  const imgsByProduct = new Map()
+  for (const img of imgRows) {
+    if (!imgsByProduct.has(img.product_id)) imgsByProduct.set(img.product_id, [])
+    imgsByProduct.get(img.product_id).push(img)
+  }
+
+  store.products = prodRows.map((p) => {
+    const pImgs = (imgsByProduct.get(p.id) || []).sort(
+      (a, b) => a.sort_order - b.sort_order,
+    )
+    const colorGalleries = {}
+    const imagePositions = {}
+    const defaultImgs = []
+    for (const img of pImgs) {
+      if (img.object_position) imagePositions[img.path] = img.object_position
+      if (img.color) {
+        if (!colorGalleries[img.color]) colorGalleries[img.color] = []
+        colorGalleries[img.color].push(img.path)
+      } else {
+        defaultImgs.push(img.path)
+      }
+    }
+    const hasColorGalleries = Object.keys(colorGalleries).length > 0
+    const images = hasColorGalleries
+      ? colorGalleries[p.default_color] ||
+        Object.values(colorGalleries)[0] ||
+        []
+      : defaultImgs
+
+    return {
+      id: p.id,
+      organizationId: p.organization_id,
+      name: p.name,
+      brandId: p.brand_id,
+      categoryId: p.category_id,
+      gender: p.gender,
+      ...(p.age_group ? { ageGroup: p.age_group } : {}),
+      price: Number(p.price),
+      costPrice: Number(p.cost_price),
+      description: p.description || "",
+      materials: p.materials || {},
+      keyFeatures: p.key_features || [],
+      fit: p.fit || "",
+      care: p.care || "",
+      images,
+      ...(hasColorGalleries ? { colorGalleries } : {}),
+      ...(Object.keys(imagePositions).length ? { imagePositions } : {}),
+      status: p.status,
+      createdAt: p.created_at,
+      updatedAt: p.updated_at,
+    }
+  })
+
+  store.productVariants = varRows.map((v) => ({
+    id: v.id,
+    organizationId: v.organization_id,
+    productId: v.product_id,
+    size: v.size,
+    color: v.color,
+    sku: v.sku,
+    stockQty: v.stock_qty,
+    createdAt: v.created_at,
+    updatedAt: v.updated_at,
+  }))
+
+  store.reviews = revRows.map((r) => ({
+    id: r.id,
+    organizationId: r.organization_id,
+    productId: r.product_id,
+    customerId: r.customer_id,
+    rating: r.rating,
+    comment: r.comment || "",
+    date: r.date,
+    reply: r.reply || "",
+    repliedByStaffId: r.replied_by_staff_id,
+    repliedAt: r.replied_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }))
+}
+
+export async function list(table) {
+  return store[table] || []
+}
+
+export async function one(table, id) {
+  return (store[table] || []).find((x) => x.id === id)
+}
+
+export async function add() {
+  throw Error(STAGE_B_MSG)
+}
+export async function update() {
+  throw Error(STAGE_B_MSG)
+}
+export async function remove() {
+  throw Error(STAGE_B_MSG)
+}
+export async function log() {
+  return null
+}
+
+function mapRole(profileRole) {
+  if (profileRole === "org_owner") return "owner"
+  if (profileRole === "org_staff") return "staff"
+  if (profileRole === "super_admin") return "super_admin"
+  return "customer"
+}
+
+async function buildAppUser(authUser) {
+  if (!authUser) return null
+  const { data: profile, error: profErr } = await supabase
+    .from("profiles")
+    .select("*")
+    .eq("id", authUser.id)
+    .maybeSingle()
+  if (profErr) throw new Error(profErr.message)
+  if (!profile || profile.status !== "active")
+    throw new Error("Account is inactive or profile not found.")
+
+  const role = mapRole(profile.role)
+  const email = profile.email || authUser.email || ""
+  const fallbackName = email.split("@")[0] || "User"
+  if (role === "customer") {
+    const { data: cust } = await supabase
+      .from("customers")
+      .select("*")
+      .eq("profile_id", authUser.id)
+      .eq("organization_id", activeOrgId)
+      .maybeSingle()
+    const firstName =
+      cust?.first_name || profile.full_name?.split(" ")[0] || fallbackName
+    const lastName =
+      cust?.last_name ||
+      profile.full_name?.split(" ").slice(1).join(" ") ||
+      ""
+    const name = `${firstName} ${lastName}`.trim() || fallbackName
+    return {
+      id: cust?.id || authUser.id,
+      authUserId: authUser.id,
+      organizationId: activeOrgId,
+      role: "customer",
+      email,
+      name,
+      firstName,
+      lastName,
+      phone: cust?.phone || profile.phone || "",
+      address: cust?.address || "",
+      city: cust?.city || "",
+      province: cust?.province || "",
+      status: cust?.status || "active",
+    }
+  }
+
+  const { data: staffRow } = await supabase
+    .from("staff_members")
+    .select("*")
+    .eq("profile_id", authUser.id)
+    .maybeSingle()
+  const name =
+    (staffRow?.name || profile.full_name || fallbackName).trim() || "Staff"
+  return {
+    id: staffRow?.id || authUser.id,
+    authUserId: authUser.id,
+    organizationId: profile.organization_id,
+    role,
+    name,
+    email,
+    phone: staffRow?.phone || profile.phone || "",
+    status: profile.status,
+  }
+}
+
+export async function restoreSession() {
+  const { data, error } = await supabase.auth.getSession()
+  if (error || !data?.session?.user) return null
+  try {
+    const appUser = await buildAppUser(data.session.user)
+    await loadOrderData(activeOrgId)
+    return appUser
+  } catch {
+    return null
+  }
+}
+
+export async function logout() {
+  await supabase.auth.signOut()
+}
+
+export async function login(email, password) {
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  })
+  if (error) throw new Error(error.message || "Incorrect email or password.")
+  await loadOrderData(activeOrgId)
+  return buildAppUser(data.user)
+}
+
+export async function signup(portal, data) {
+  if (portal !== "customer") throw Error(STAGE_B_MSG)
+  if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(data.password))
+    throw Error("Password must be 8+ characters with a letter and a number.")
+  if (data.confirm !== undefined && data.password !== data.confirm)
+    throw Error("Passwords do not match.")
+  if (!data.firstName?.trim() || !data.lastName?.trim())
+    throw Error("First name and last name are required.")
+  if (!data.ageConfirm)
+    throw Error("Confirm that you are 13 years old or above.")
+  if (!/^\+639\d{9}$/.test(data.phone))
+    throw Error("Enter a valid Philippine mobile number.")
+
+  const fullName = `${data.firstName.trim()} ${data.lastName.trim()}`.trim()
+  const { data: authData, error: signUpErr } = await supabase.auth.signUp({
+    email: data.email.trim().toLowerCase(),
+    password: data.password,
+    options: { data: { full_name: fullName } },
+  })
+  if (signUpErr) throw new Error(signUpErr.message)
+  if (!authData.user) throw new Error("Sign up failed.")
+
+  if (activeOrgId) {
+    await supabase.from("customers").insert({
+      organization_id: activeOrgId,
+      profile_id: authData.user.id,
+      first_name: data.firstName.trim(),
+      last_name: data.lastName.trim(),
+      email: data.email.trim().toLowerCase(),
+      phone: data.phone,
+      type: "Registered",
+      is_walk_in: false,
+      status: "active",
+    })
+  }
+  return buildAppUser(authData.user)
+}
+
+async function loadOrderData(orgId) {
+  if (!orgId) return
+  const [txRows, itemRows, histRows, refundRows, supRows, batchRows] = await Promise.all([
+    fetchAll("transactions", orgId).catch((err) => {
+      console.error("[db] fetchAll(transactions) failed:", err)
+      return []
+    }),
+    fetchAll("transaction_items", orgId).catch((err) => {
+      console.error("[db] fetchAll(transaction_items) failed:", err)
+      return []
+    }),
+    fetchAll("order_status_history", orgId).catch((err) => {
+      console.error("[db] fetchAll(order_status_history) failed:", err)
+      return []
+    }),
+    fetchAll("refunds", orgId, "requested_at").catch((err) => {
+      console.error("[db] fetchAll(refunds) failed:", err)
+      return []
+    }),
+    getSuppliers(),
+    getInventoryBatches(),
+  ])
+  store.suppliers = supRows
+  store.inventoryBatches = batchRows
+  store.transactions = txRows.map((t) => ({
+    id: t.id,
+    organizationId: t.organization_id,
+    recordNumber: t.record_number || "",
+    channel: t.channel,
+    customerId: t.customer_id || null,
+    walkInName: t.walk_in_name || "",
+    staffId: t.staff_id || null,
+    date: t.date || t.created_at,
+    subtotal: Number(t.subtotal || 0),
+    discount: Number(t.discount || 0),
+    shippingFee: Number(t.shipping_fee || 0),
+    tax: Number(t.tax || 0),
+    total: Number(t.total || 0),
+    paymentMethod: t.payment_method || "",
+    status: t.status,
+    cancelReason: t.cancel_reason || "",
+    voidReason: t.void_reason || "",
+    courier: t.courier || "",
+    trackingNumber: t.tracking_number || "",
+    shippedAt: t.shipped_at || null,
+    deliveredAt: t.delivered_at || null,
+    trackingStage: Number(t.tracking_stage || 0),
+    deliveryAddress: t.delivery_address || "",
+    deliveryCity: t.delivery_city || "",
+    deliveryProvince: t.delivery_province || "",
+    contactNumber: t.contact_number || "",
+    notes: t.notes || "",
+  }))
+  store.transactionItems = itemRows.map((i) => ({
+    id: i.id,
+    organizationId: i.organization_id,
+    transactionId: i.transaction_id,
+    variantId: i.variant_id,
+    qty: Number(i.qty || 0),
+    unitPrice: Number(i.unit_price || 0),
+  }))
+  store.orderStatusHistory = histRows.map((h) => ({
+    id: h.id,
+    organizationId: h.organization_id,
+    transactionId: h.transaction_id,
+    status: h.status,
+    changedByStaffId: h.changed_by_staff_id || null,
+    changedByRole: h.changed_by_role || "staff",
+    date: h.date || h.created_at,
+    note: h.note || "",
+  }))
+  store.refunds = refundRows.map((r) => {
+    if (!r.transaction_id) {
+      console.error("[db] Refund row missing transaction_id:", r)
+    }
+    return {
+      id: r.id,
+      organizationId: r.organization_id,
+      transactionId: String(r.transaction_id || "").trim(),
+      amount: Number(r.amount || 0),
+      reason: r.reason || "",
+      status: r.status,
+      requestedBy: r.requested_by || null,
+      requestedAt: r.requested_at || r.created_at,
+      processedBy: r.processed_by || null,
+      processedAt: r.processed_at || null,
+    }
+  })
+}
+
+export async function saveSale(payload) {
+  const orgId = payload.organizationId || store.organization[0]?.id
+  const items = (payload.items || []).map((it) => ({
+    variant_id: it.variantId || it.variant_id,
+    qty: it.qty,
+  }))
+  const isOnline = payload.channel === "online-order"
+  const rpcName = isOnline ? "place_online_order" : "record_walk_in_sale"
+  const params = isOnline
+    ? {
+        p_org_id: orgId,
+        p_items: items,
+        p_payment_method: payload.paymentMethod || "GCash",
+        p_courier: payload.courier || "J&T Express",
+        p_delivery_address: payload.deliveryAddress || "",
+        p_delivery_city: payload.deliveryCity || "",
+        p_delivery_province: payload.deliveryProvince || "",
+        p_contact_number: payload.contactNumber || "",
+        p_discount: Number(payload.discount || 0),
+      }
+    : {
+        p_org_id: orgId,
+        p_items: items,
+        p_payment_method: payload.paymentMethod || "Cash",
+        p_customer_id: payload.customerId || null,
+        p_walk_in_name: payload.walkInName || "",
+        p_discount: Number(payload.discount || 0),
+      }
+  const { data, error } = await supabase.rpc(rpcName, params)
+  if (error) throw new Error(error.message)
+  await loadOrderData(orgId)
+  return data
+}
+
+export async function cancelOrder(transactionId, reason) {
+  const { data, error } = await supabase.rpc("cancel_order", {
+    p_transaction_id: transactionId,
+    p_reason: reason,
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
+export async function getInventoryBatches() {
+  const orgId = activeOrgId || store.organization[0]?.id
+  if (!orgId) return []
+  const { data, error } = await supabase
+    .from("inventory_batches")
+    .select("*")
+    .eq("organization_id", orgId)
+    .gt("remaining_qty", 0)
+    .order("date_received", { ascending: true })
+  if (error) {
+    console.error("[db] getInventoryBatches failed:", error)
+    return []
+  }
+  return (data || []).map((b) => ({
+    id: b.id,
+    variantId: b.variant_id,
+    batchCode: b.batch_code,
+    dateReceived: b.date_received,
+    initialQty: Number(b.initial_qty || 0),
+    remainingQty: Number(b.remaining_qty || 0),
+    unitCost: Number(b.unit_cost || 0),
+  }))
+}
+
+export async function receiveStock(variantId, qty, unitCost, supplierId = null, reference = "") {
+  const { data, error } = await supabase.rpc("receive_stock", {
+    p_variant_id: variantId,
+    p_qty: Number(qty),
+    p_unit_cost: Number(unitCost),
+    p_supplier_id: supplierId || null,
+    p_reference: reference || "",
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(activeOrgId || store.organization[0]?.id)
+  return data
+}
+
+export async function getSuppliers() {
+  const orgId = activeOrgId || store.organization[0]?.id
+  if (!orgId) return []
+  const { data, error } = await supabase
+    .from("suppliers")
+    .select("*, supplier_brands(brand_id)")
+    .eq("organization_id", orgId)
+    .order("name", { ascending: true })
+  if (error) {
+    console.error("[db] getSuppliers failed:", error)
+    return []
+  }
+  return (data || []).map((s) => ({
+    id: s.id,
+    organizationId: s.organization_id,
+    name: s.name,
+    usualCourier: s.usual_courier || "",
+    contactPerson: s.contact_person || "",
+    phone: s.phone || "",
+    email: s.email || "",
+    address: s.address || "",
+    brandIds: (s.supplier_brands || []).map((sb) => sb.brand_id),
+  }))
+}
+
+export async function saveSupplierRecord(supplierId, payload) {
+  const orgId = payload.organizationId || activeOrgId || store.organization[0]?.id
+  const row = {
+    organization_id: orgId,
+    name: payload.name,
+    usual_courier: payload.usualCourier || "",
+    contact_person: payload.contactPerson || "",
+    phone: payload.phone || "",
+    email: payload.email || "",
+    address: payload.address || "",
+  }
+  const { data, error } = supplierId
+    ? await supabase.from("suppliers").update(row).eq("id", supplierId).eq("organization_id", orgId).select().single()
+    : await supabase.from("suppliers").insert(row).select().single()
+  if (error) throw new Error(error.message)
+  await loadOrderData(orgId)
+  return data
+}
+
+export async function getRefunds() {
+  const orgId = activeOrgId || store.organization[0]?.id
+  if (!orgId) return []
+  const { data, error } = await supabase
+    .from("refunds")
+    .select("*")
+    .eq("organization_id", orgId)
+    .order("requested_at", { ascending: false })
+  if (error || !data) return []
+  return data.map((r) => ({
+    id: r.id,
+    organizationId: r.organization_id,
+    transactionId: String(r.transaction_id || "").trim(),
+    amount: Number(r.amount || 0),
+    reason: r.reason || "",
+    status: r.status,
+    requestedBy: r.requested_by || null,
+    requestedAt: r.requested_at,
+    processedBy: r.processed_by || null,
+    processedAt: r.processed_at || null,
+  }))
+}
+
+export async function getRefundForTransaction(transactionId) {
+  const { data, error } = await supabase
+    .from("refunds")
+    .select("*")
+    .eq("transaction_id", transactionId)
+    .order("requested_at", { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (error || !data) return null
+  return {
+    id: data.id,
+    organizationId: data.organization_id,
+    transactionId: String(data.transaction_id || "").trim(),
+    amount: Number(data.amount || 0),
+    reason: data.reason || "",
+    status: data.status,
+    requestedBy: data.requested_by || null,
+    requestedAt: data.requested_at,
+    processedBy: data.processed_by || null,
+    processedAt: data.processed_at || null,
+  }
+}
+
+export async function ownerRefund(transactionId, amount, reason) {
+  const { data, error } = await supabase.rpc("owner_refund", {
+    p_transaction_id: transactionId,
+    p_amount: Number(amount),
+    p_reason: reason,
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
+export async function requestRefund(transactionId, amount, reason) {
+  const { data, error } = await supabase.rpc("request_refund", {
+    p_transaction_id: transactionId,
+    p_amount: Number(amount),
+    p_reason: reason,
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
+export async function decideRefund(refundId, approve) {
+  const { data, error } = await supabase.rpc("decide_refund", {
+    p_refund_id: refundId,
+    p_approve: Boolean(approve),
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
+export async function changeOrder(transactionId, action, user, reason, courier) {
+  const { data: current, error: fetchErr } = await supabase
+    .from("transactions")
+    .select("id, status, organization_id")
+    .eq("id", transactionId)
+    .single()
+  if (fetchErr) throw new Error(fetchErr.message)
+  if (current.status === "Cancelled" || current.status === "Refunded") {
+    throw new Error(`Cannot change an order that is already ${current.status}.`)
+  }
+  const allowedNext = {
+    Pending: "Processing",
+    Processing: "Completed",
+  }
+  const nextStatus = allowedNext[current.status]
+  if (!nextStatus || action !== nextStatus) {
+    throw new Error(`Invalid status transition from ${current.status} to ${action}.`)
+  }
+  const patch = { status: nextStatus }
+  if (courier) patch.courier = courier
+  if (nextStatus === "Processing" && courier) {
+    patch.shipped_at = new Date().toISOString()
+  }
+  if (nextStatus === "Completed") {
+    patch.delivered_at = new Date().toISOString()
+  }
+  const { data, error } = await supabase
+    .from("transactions")
+    .update(patch)
+    .eq("id", transactionId)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  await supabase.from("order_status_history").insert({
+    organization_id: data.organization_id,
+    transaction_id: transactionId,
+    status: nextStatus,
+    changed_by_role: user?.role || "staff",
+    note: reason || `Status updated to ${nextStatus}`,
+  })
+  await loadOrderData(data.organization_id)
+  return data
+}
+export async function adjustStock(variantId, qtyDelta, note = "Manual adjustment") {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data: v, error: vErr } = await supabase
+    .from("product_variants")
+    .select("id, sku, product_id")
+    .eq("id", variantId)
+    .eq("organization_id", orgId)
+    .single()
+  if (vErr) throw new Error(vErr.message)
+  if (Number(qtyDelta) > 0) {
+    const { data: prod } = await supabase
+      .from("products")
+      .select("cost_price")
+      .eq("id", v.product_id)
+      .maybeSingle()
+    const batchCode = `ADJ-${v.sku}-${Date.now().toString().slice(-6)}`
+    const { error: bErr } = await supabase.from("inventory_batches").insert({
+      organization_id: orgId,
+      variant_id: variantId,
+      batch_code: batchCode,
+      date_received: new Date().toISOString(),
+      initial_qty: Number(qtyDelta),
+      remaining_qty: Number(qtyDelta),
+      unit_cost: Number(prod?.cost_price || 0),
+    })
+    if (bErr) throw new Error(bErr.message)
+  }
+  const { error: mErr } = await supabase.from("stock_movements").insert({
+    organization_id: orgId,
+    variant_id: variantId,
+    type: "adjustment",
+    qty: Number(qtyDelta),
+    note,
+  })
+  if (mErr) throw new Error(mErr.message)
+  return true
+}
+
+export async function createStockOrder(payload) {
+  const orgId = payload.organizationId || activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("stock_orders")
+    .insert({
+      organization_id: orgId,
+      supplier_id: payload.supplierId,
+      variant_id: payload.variantId,
+      qty_ordered: Number(payload.qtyOrdered || payload.qty || 0),
+      unit_cost: Number(payload.unitCost || 0),
+      status: payload.status || "Ordered",
+      notes: payload.notes || "",
+    })
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+export async function updateStockOrderStatus(orderId, status, extra = {}) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("stock_orders")
+    .update({ status, ...extra })
+    .eq("id", orderId)
+    .eq("organization_id", orgId)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+export async function refreshStockOrderTracking(orderId, patch = {}) {
+  return updateStockOrderStatus(orderId, patch.status || "In Transit", patch)
+}
+
+export async function submitSupplierStockUpdate(payload) {
+  const orgId = payload.organizationId || activeOrgId || store.organization[0]?.id
+  const qty = Number(payload.quantityReceived || payload.qty || 0)
+  const unitCost = Number(payload.unitCost || 0)
+  const dateReceived = payload.dateReceived || new Date().toISOString()
+  const { data: rec, error: rErr } = await supabase
+    .from("stock_received")
+    .insert({
+      organization_id: orgId,
+      stock_order_id: payload.stockOrderId || null,
+      variant_id: payload.variantId,
+      supplier_id: payload.supplierId || null,
+      quantity_received: qty,
+      date_received: dateReceived,
+      reference: payload.reference || "",
+    })
+    .select()
+    .single()
+  if (rErr) throw new Error(rErr.message)
+
+  const batchCode = payload.batchCode || `RCV-${Date.now().toString().slice(-6)}`
+  const { error: bErr } = await supabase.from("inventory_batches").insert({
+    organization_id: orgId,
+    variant_id: payload.variantId,
+    batch_code: batchCode,
+    date_received: dateReceived,
+    initial_qty: qty,
+    remaining_qty: qty,
+    unit_cost: unitCost,
+    source_stock_received_id: rec.id,
+  })
+  if (bErr) throw new Error(bErr.message)
+  return rec
+}
+
+export async function deleteProduct(productId) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { error } = await supabase
+    .from("products")
+    .update({ status: "inactive" })
+    .eq("id", productId)
+    .eq("organization_id", orgId)
+  if (error) throw new Error(error.message)
+  return true
+}
+
+export async function setProductStatus(productId, status) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("products")
+    .update({ status })
+    .eq("id", productId)
+    .eq("organization_id", orgId)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+export async function saveProductRecord(productId, payload) {
+  const orgId = payload.organizationId || activeOrgId || store.organization[0]?.id
+  const row = {
+    organization_id: orgId,
+    name: payload.name,
+    brand_id: payload.brandId || null,
+    category_id: payload.categoryId || null,
+    price: Number(payload.price || 0),
+    cost_price: Number(payload.costPrice || 0),
+    description: payload.description || "",
+    gender: payload.gender || "Unisex",
+    status: payload.status || "active",
+  }
+  if (productId) {
+    const { data, error } = await supabase
+      .from("products")
+      .update(row)
+      .eq("id", productId)
+      .eq("organization_id", orgId)
+      .select()
+      .single()
+    if (error) throw new Error(error.message)
+    return data
+  }
+  const { data, error } = await supabase
+    .from("products")
+    .insert(row)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+export async function saveProductVariant(variantId, payload) {
+  const orgId = payload.organizationId || activeOrgId || store.organization[0]?.id
+  const row = {
+    organization_id: orgId,
+    product_id: payload.productId,
+    size: payload.size,
+    color: payload.color,
+    sku: payload.sku,
+  }
+  if (variantId) {
+    const { data, error } = await supabase
+      .from("product_variants")
+      .update(row)
+      .eq("id", variantId)
+      .eq("organization_id", orgId)
+      .select()
+      .single()
+    if (error) throw new Error(error.message)
+    return data
+  }
+  const { data, error } = await supabase
+    .from("product_variants")
+    .insert(row)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (Number(payload.stockQty || 0) > 0) {
+    const qty = Number(payload.stockQty)
+    const { error: bErr } = await supabase.from("inventory_batches").insert({
+      organization_id: orgId,
+      variant_id: data.id,
+      batch_code: `INIT-${payload.sku || data.id.slice(0, 8)}`,
+      date_received: new Date().toISOString(),
+      initial_qty: qty,
+      remaining_qty: qty,
+      unit_cost: Number(payload.costPrice || 0),
+    })
+    if (bErr) throw new Error(bErr.message)
+  }
+  return data
+}
+
+export async function removeProductVariant(variantId) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { error } = await supabase
+    .from("product_variants")
+    .delete()
+    .eq("id", variantId)
+    .eq("organization_id", orgId)
+  if (error) throw new Error(error.message)
+  return true
+}
+
+export async function saveCustomerRecord(customerId, payload, user) {
+  const orgId = user?.organizationId || activeOrgId || store.organization[0]?.id
+  const row = {
+    organization_id: orgId,
+    first_name: payload.firstName || "",
+    last_name: payload.lastName || "",
+    phone: payload.phone || "",
+    email: payload.email || "",
+    address: payload.address || "",
+    type: "Walk-in",
+    is_walk_in: true,
+    status: payload.status || "active",
+  }
+  if (customerId) {
+    const { data, error } = await supabase
+      .from("customers")
+      .update(row)
+      .eq("id", customerId)
+      .eq("organization_id", orgId)
+      .select()
+      .single()
+    if (error) throw new Error(error.message)
+    return data
+  }
+  const { data, error } = await supabase
+    .from("customers")
+    .insert(row)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+export async function setCustomerStatus(customerId, status) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("customers")
+    .update({ status })
+    .eq("id", customerId)
+    .eq("organization_id", orgId)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+function toId(val) {
+  if (val && typeof val === "object") return val.id || val.organizationId || null
+  return val || null
+}
+
+export async function saveOrganization(orgIdOrPayload, maybePayload) {
+  const payload =
+    orgIdOrPayload && typeof orgIdOrPayload === "object" && !maybePayload?.settings
+      ? orgIdOrPayload
+      : maybePayload || {}
+  const targetOrgId =
+    toId(
+      orgIdOrPayload && typeof orgIdOrPayload === "object" && !maybePayload?.settings
+        ? orgIdOrPayload.id || orgIdOrPayload.organizationId
+        : orgIdOrPayload,
+    ) ||
+    activeOrgId ||
+    store.organization[0]?.id
+  const paymentMethods = Array.isArray(payload.settings?.paymentMethods)
+    ? payload.settings.paymentMethods
+    : []
+  const { data, error } = await supabase
+    .from("organizations")
+    .update({
+      name: payload.name,
+      business_name: payload.businessName,
+      tagline: payload.tagline,
+      address: payload.address,
+      phone: payload.phone,
+      email: payload.email,
+      payment_methods: paymentMethods,
+      settings: {
+        ...payload.settings,
+        paymentMethods,
+      },
+    })
+    .eq("id", targetOrgId)
+    .select("id, name, business_name, tagline, address, phone, email, payment_methods, settings")
+    .maybeSingle()
+  if (error) throw new Error(error.message)
+  if (!data) {
+    throw new Error("Failed to save organization settings (0 rows updated).")
+  }
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: {
+        ...data.settings,
+        paymentMethods: Array.isArray(data.payment_methods)
+          ? data.payment_methods
+          : data.settings?.paymentMethods || [],
+      },
+    }
+  }
+  return data
+}
+
+export async function saveFeedbackReply(inquiryId, reply, staffId = null) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("inquiries")
+    .update({
+      reply,
+      replied_by_staff_id: staffId,
+      status: "Resolved",
+    })
+    .eq("id", inquiryId)
+    .eq("organization_id", orgId)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+
+export async function setInquiryStatus(inquiryId, status) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("inquiries")
+    .update({ status })
+    .eq("id", inquiryId)
+    .eq("organization_id", orgId)
+    .select()
+    .single()
+  if (error) throw new Error(error.message)
+  if (store.organization[0]?.id === data.id) {
+    store.organization[0] = {
+      ...store.organization[0],
+      name: data.name,
+      businessName: data.business_name || data.name,
+      tagline: data.tagline || "",
+      address: data.address || "",
+      phone: data.phone || "",
+      email: data.email || "",
+      settings: data.settings,
+    }
+  }
+  return data
+}
+export async function saveInquiry() {
+  throw Error(STAGE_B_MSG)
+}
+export async function saveCart() {
+  return null
+}
+export async function getCart() {
+  return []
+}
+
+export async function getSalesAnalyticsSummary(filters = {}) {
+  const { data, error } = await supabase.rpc("get_sales_analytics_summary", {
+    p_channel: filters.channel || null,
+    p_payment_method: filters.paymentMethod || null,
+    p_category_id: filters.categoryId || null,
+  })
+  if (error) throw new Error(error.message)
+  return Array.isArray(data) ? data[0] || null : data
+}
+
+export async function getSalesAnalyticsPeriods(granularity = "monthly", filters = {}) {
+  const { data, error } = await supabase.rpc("get_sales_analytics_periods", {
+    p_granularity: granularity,
+    p_channel: filters.channel || null,
+    p_payment_method: filters.paymentMethod || null,
+    p_category_id: filters.categoryId || null,
+  })
+  if (error) throw new Error(error.message)
+  return data || []
+}
+
+export async function getSalesAnalyticsPayments(filters = {}) {
+  const { data, error } = await supabase.rpc("get_sales_analytics_payments", {
+    p_channel: filters.channel || null,
+    p_category_id: filters.categoryId || null,
+  })
+  if (error) throw new Error(error.message)
+  return data || []
+}

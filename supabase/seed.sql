@@ -1,0 +1,2 @@
+-- SUPERSEDED: this single-file seed was too large for the Supabase SQL Editor.
+-- Run the numbered files in supabase/seed/ in order instead (see supabase/PLAN.md).

@@ -1,0 +1,10 @@
+{
+  "description": "Manage footwear products and retail operations seamlessly for Gen Z and millennials in the Philippines, enhancing shopping experiences with real-time data.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
