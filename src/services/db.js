@@ -526,6 +526,7 @@ async function loadOrderData(orgId) {
     total: Number(t.total || 0),
     paymentMethod: t.payment_method || "",
     status: t.status,
+    fulfillmentStage: t.fulfillment_stage || null,
     cancelReason: t.cancel_reason || "",
     voidReason: t.void_reason || "",
     courier: t.courier || "",
@@ -818,6 +819,18 @@ export async function forwardRefund(refundId, staffNote) {
   return data
 }
 
+export async function advanceOrderStage(orderId, nextStage, courier = null, trackingNumber = null) {
+  const { data, error } = await supabase.rpc("advance_order_stage", {
+    p_order_id: orderId,
+    p_next_stage: nextStage,
+    p_courier: courier || null,
+    p_tracking_number: trackingNumber || null,
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
 export async function changeOrder(transactionId, action, user, reason, courier) {
   const { data: current, error: fetchErr } = await supabase
     .from("transactions")
@@ -843,9 +856,8 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
     await loadOrderData(current.organization_id || activeOrgId)
     return cancelled
   }
-  const allowedNext = {
-    Pending: "Processing",
-    Processing: "Completed",
+  if (["Packed", "Shipped", "Delivered"].includes(action)) {
+    return advanceOrderStage(transactionId, action, courier || null, null)
   }
   const nextStatus = allowedNext[current.status]
   if (!nextStatus || action !== nextStatus) {
