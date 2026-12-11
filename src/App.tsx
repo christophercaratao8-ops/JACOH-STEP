@@ -1,6 +1,7 @@
 // @ts-nocheck
-import { Component, useEffect, useMemo, useRef, useState } from "react"
+import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import psgcData from "./data/psgc.json"
 import {
   BrowserRouter,
   Link,
@@ -392,14 +393,33 @@ function Empty({ text = "Nothing here yet." }) {
   return <div className="empty">{text}</div>
 }
 function Modal({ title, onClose, children, wide = false }) {
-  return (
+  const panelRef = useRef(null)
+  useLayoutEffect(() => {
+    if (panelRef.current) panelRef.current.scrollTop = 0
+  }, [title])
+  useEffect(() => {
+    const prev = document.body.style.overflow
+    document.body.style.overflow = "hidden"
+    const onKey = (e) => {
+      if (e.key === "Escape") onClose()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => {
+      document.body.style.overflow = prev
+      window.removeEventListener("keydown", onKey)
+    }
+  }, [onClose])
+
+  return createPortal(
     <div
       className="modal-backdrop"
+      style={{ position: "fixed", inset: 0, zIndex: 9999 }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
     >
       <div
+        ref={panelRef}
         className={"card " + (wide ? "drawer" : "modal")}
         role="dialog"
         aria-modal="true"
@@ -423,7 +443,8 @@ function Modal({ title, onClose, children, wide = false }) {
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 function FootwearSizeGuide({
@@ -689,8 +710,7 @@ function FootwearSizeGuide({
           </div>
         )}
       </div>
-    </div>,
-    document.body,
+    </div>
   )
 }
 function useApp() {
@@ -1936,7 +1956,7 @@ function SupplierOrderUpdate() {
                 setForm({ ...form, courier: event.target.value })
               }
             >
-              {["J&T Express", "LBC", "Supplier's own delivery", "Other"].map(
+              {["J&T Express", "LBC Express", "Supplier's own delivery", "Other"].map(
                 (item) => (
                   <option key={item}>{item}</option>
                 ),
@@ -3086,11 +3106,14 @@ function Organization() {
         {tab === "Delivery" && (
           <>
             <div className="form-grid">
-              {form.settings.couriers.map((courier, index) => (
+              {form.settings.couriers
+                .map((courier, index) => ({ courier, index }))
+                .filter(({ courier }) => courier.enabled !== false)
+                .map(({ courier, index }) => (
                 <div className="card settings-courier" key={index}>
                   <Field label="Courier">
                     <input
-                      disabled={!edit}
+                      disabled={!edit || form.slug === "jacoh-step"}
                       value={courier.name}
                       onChange={(e) =>
                         setting(
@@ -3141,20 +3164,22 @@ function Organization() {
                 </div>
               ))}
             </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={!edit}
-              onClick={() =>
-                setting("couriers", [
-                  ...form.settings.couriers,
-                  { name: "New courier", shippingFee: 0, estimatedDays: 3 },
-                ])
-              }
-            >
-              <Plus size={15} />
-              Add courier
-            </button>
+            {form.slug !== "jacoh-step" && (
+              <button
+                type="button"
+                className="btn"
+                disabled={!edit}
+                onClick={() =>
+                  setting("couriers", [
+                    ...form.settings.couriers,
+                    { name: "New courier", shippingFee: 0, estimatedDays: 3 },
+                  ])
+                }
+              >
+                <Plus size={15} />
+                Add courier
+              </button>
+            )}
           </>
         )}
         {tab === "Receipt" && (
@@ -4411,7 +4436,7 @@ function ReceiptView({
     (user?.role === "customer" &&
       storedTransaction?.customerId === user.id &&
       storedTransaction.channel === "online-order" &&
-      storedTransaction.status === "Delivered")
+      ["Delivered", "Completed"].includes(storedTransaction.status))
   const organization = data.organization[0]
   const settings = organization.settings
   const items = data.transactionItems.filter(
@@ -4436,9 +4461,10 @@ function ReceiptView({
     }
   }, [canView, close])
   if (!canView) return null
-  return (
+  return createPortal(
     <div
       className={`receipt-backdrop${customerView ? " customer-receipt" : ""}`}
+      style={{ zIndex: 10000 }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) close()
       }}
@@ -4605,12 +4631,13 @@ function ReceiptView({
               <Printer size={16} /> Print
             </button>
           )}
-          <button className="btn" onClick={close} autoFocus={customerView}>
+          <button className="btn" onClick={close}>
             <X size={16} /> Close
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 function ReceiptBarcode({ value }) {
@@ -4693,8 +4720,7 @@ function OrderSummaryView({ transaction: requestedTransaction, close }) {
   }[transaction?.status]
   const settings = data.organization[0].settings
   const freeShipping =
-    transaction &&
-    transaction.subtotal - transaction.discount >= settings.freeShippingMinimum
+    transaction && Number(transaction.shippingFee || 0) === 0
 
   useEffect(() => {
     if (!canView) return
@@ -4852,10 +4878,10 @@ function OrderSummaryView({ transaction: requestedTransaction, close }) {
         </section>
 
         <div className="order-summary-note">
-          This is not a final receipt. A receipt is available after delivery.
+          This is not a final receipt. A receipt is available after the order is completed.
         </div>
 
-        <button className="btn order-summary-close" onClick={close} autoFocus>
+        <button className="btn order-summary-close" onClick={close}>
           <X size={16} /> Close
         </button>
       </aside>
@@ -4875,6 +4901,7 @@ function OrderDetail({ transaction, close }) {
   const [refundReason, setRefundReason] = useState("")
   const [liveRefund, setLiveRefund] = useState(null)
   const [refundBusy, setRefundBusy] = useState(false)
+  const [staffNote, setStaffNote] = useState("")
   const t =
     data.transactions.find((x) => x.id === transaction.id) || transaction
   useEffect(() => {
@@ -5105,7 +5132,9 @@ function OrderDetail({ transaction, close }) {
             </button>
           )}
           {t.status === "Completed" &&
-            !["Pending", "Approved"].includes(orderRefund?.status) && (
+            !["Pending", "Approved"].includes(orderRefund?.status) &&
+            ((user.role === "owner" && t.channel === "walk-in-sale") ||
+              (user.role !== "owner" && t.channel === "online-order")) && (
               <button
                 className="btn danger"
                 onClick={() => {
@@ -5114,66 +5143,112 @@ function OrderDetail({ transaction, close }) {
                   setRefundOpen(true)
                 }}
               >
-                {user.role === "owner" ? "Refund" : "Request Refund"}
+                {user.role === "owner" ? "Refund" : "Log customer request"}
               </button>
             )}
           {orderRefund && (
             <div style={{ width: "100%", marginTop: 10 }}>
-              <strong>Refund ({orderRefund.status})</strong>:{" "}
-              {money(orderRefund.amount)} — {orderRefund.reason}
-              {orderRefund.status === "Pending" && user.role === "owner" && (
-                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                  <button
-                    className="btn primary small"
-                    disabled={refundBusy}
-                    onClick={async () => {
-                      setRefundBusy(true)
-                      try {
-                        const res = await run(
-                          () => db.decideRefund(orderRefund.id, true),
-                          "Refund approved.",
-                        )
-                        if (res !== null) {
-                          const r = await db.getRefundForTransaction(t.id)
-                          setLiveRefund(r)
-                        }
-                      } finally {
-                        setRefundBusy(false)
-                      }
-                    }}
-                  >
-                    Approve Refund
-                  </button>
-                  <button
-                    className="btn danger small"
-                    disabled={refundBusy}
-                    onClick={async () => {
-                      setRefundBusy(true)
-                      try {
-                        const res = await run(
-                          () => db.decideRefund(orderRefund.id, false),
-                          "Refund rejected.",
-                        )
-                        if (res !== null) {
-                          const r = await db.getRefundForTransaction(t.id)
-                          setLiveRefund(r)
-                        }
-                      } finally {
-                        setRefundBusy(false)
-                      }
-                    }}
-                  >
-                    Reject Refund
-                  </button>
+              <strong>
+                Refund ({orderRefund.status}
+                {orderRefund.status === "Pending" && !orderRefund.forwardedAt
+                  ? " — not yet forwarded"
+                  : ""}
+                )
+              </strong>
+              : {money(orderRefund.amount)} — {orderRefund.reason}
+              {orderRefund.staffNote && (
+                <div style={{ marginTop: 4 }}>
+                  <strong>Staff note:</strong> {orderRefund.staffNote}
                 </div>
               )}
+              {orderRefund.status === "Pending" &&
+                !orderRefund.forwardedAt &&
+                user.role !== "owner" && (
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <input
+                      placeholder="Staff note (required)"
+                      value={staffNote}
+                      onChange={(e) => setStaffNote(e.target.value)}
+                    />
+                    <button
+                      className="btn primary small"
+                      disabled={refundBusy || !staffNote.trim()}
+                      onClick={async () => {
+                        setRefundBusy(true)
+                        try {
+                          const res = await run(
+                            () => db.forwardRefund(orderRefund.id, staffNote),
+                            "Refund forwarded to owner.",
+                          )
+                          if (res !== null) {
+                            const r = await db.getRefundForTransaction(t.id)
+                            setLiveRefund(r)
+                            setStaffNote("")
+                          }
+                        } finally {
+                          setRefundBusy(false)
+                        }
+                      }}
+                    >
+                      Forward to Owner
+                    </button>
+                  </div>
+                )}
+              {orderRefund.status === "Pending" &&
+                orderRefund.forwardedAt &&
+                user.role === "owner" && (
+                  <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                    <button
+                      className="btn primary small"
+                      disabled={refundBusy}
+                      onClick={async () => {
+                        setRefundBusy(true)
+                        try {
+                          const res = await run(
+                            () => db.decideRefund(orderRefund.id, true),
+                            "Refund approved.",
+                          )
+                          if (res !== null) {
+                            const r = await db.getRefundForTransaction(t.id)
+                            setLiveRefund(r)
+                          }
+                        } finally {
+                          setRefundBusy(false)
+                        }
+                      }}
+                    >
+                      Approve
+                    </button>
+                    <button
+                      className="btn danger small"
+                      disabled={refundBusy}
+                      onClick={async () => {
+                        setRefundBusy(true)
+                        try {
+                          const res = await run(
+                            () => db.decideRefund(orderRefund.id, false),
+                            "Refund rejected.",
+                          )
+                          if (res !== null) {
+                            const r = await db.getRefundForTransaction(t.id)
+                            setLiveRefund(r)
+                          }
+                        } finally {
+                          setRefundBusy(false)
+                        }
+                      }}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
             </div>
           )}
         </div>
       </Modal>
       {refundOpen && (
         <Modal
-          title={user.role === "owner" ? "Refund" : "Request Refund"}
+          title={user.role === "owner" ? "Refund" : "Log customer request"}
           onClose={() => setRefundOpen(false)}
         >
           <form
@@ -5236,7 +5311,7 @@ function OrderDetail({ transaction, close }) {
                   value={courier}
                   onChange={(e) => setCourier(e.target.value)}
                 >
-                  {data.organization[0].settings.couriers.map((c) => (
+                  {data.organization[0].settings.couriers.filter((c) => c.enabled !== false).map((c) => (
                     <option>{c.name}</option>
                   ))}
                 </select>
@@ -5366,7 +5441,7 @@ function Sales() {
               onChange={(event) => setCourier(event.target.value)}
             >
               <option value="">All couriers</option>
-              {data.organization[0].settings.couriers.map((item) => (
+              {data.organization[0].settings.couriers.filter((c) => c.enabled !== false).map((item) => (
                 <option key={item.name}>{item.name}</option>
               ))}
             </select>
@@ -5495,6 +5570,8 @@ function Inventory() {
     supplier: "",
   })
   const [selected, setSelected] = useState(null)
+  const [lotsVariant, setLotsVariant] = useState(null)
+  const [lotsRows, setLotsRows] = useState([])
   const [adjust, setAdjust] = useState({
     qty: 1,
     note: "",
@@ -5676,34 +5753,15 @@ function Inventory() {
             </select>
           </div>
           <div className="table-wrap inventory-table">
-            <table>
+            <table className="admin-table">
               <thead>
                 <tr>
-                  <th>Product</th>
-                  <th>SKU</th>
-                  <th>EU size</th>
-                  <th>Color</th>
-                  <th>In stock</th>
-                  <th>Supplier</th>
-                  <th>
-                    Inbound courier{" "}
-                    <span
-                      className="table-tooltip"
-                      title="Stock coming from the supplier to the store."
-                    >
-                      ?
-                    </span>
-                  </th>
-                  <th>
-                    Stock delivery{" "}
-                    <span
-                      className="table-tooltip"
-                      title="Stock coming from the supplier to the store."
-                    >
-                      ?
-                    </span>
-                  </th>
-                  <th>Action</th>
+                  <th style={{ width: "28%" }}>Product</th>
+                  <th style={{ width: "13%" }}>Size &amp; color</th>
+                  <th style={{ width: "15%" }}>In stock</th>
+                  <th style={{ width: "18%" }}>Supplier</th>
+                  <th style={{ width: "11%" }}>Delivery</th>
+                  <th style={{ width: "15%" }}>Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -5720,14 +5778,14 @@ function Inventory() {
                           <span>
                             {product.name}
                             <small className="muted">
-                              {product.ageGroup || product.gender}
+                              {product.ageGroup || product.gender} · {variant.sku}
                             </small>
                           </span>
                         </div>
                       </td>
-                      <td>{variant.sku}</td>
-                      <td>EU {variant.size}</td>
-                      <td>{variant.color}</td>
+                      <td>
+                        EU {variant.size} · {variant.color}
+                      </td>
                       <td>
                         <span className="stock-quantity">
                           {variant.stockQty}
@@ -5742,26 +5800,43 @@ function Inventory() {
                           }
                         />
                       </td>
-                      <td>{supply.supplier?.name || blank}</td>
-                      <td>{supply.courier || blank}</td>
+                      <td>
+                        {supply.supplier?.name || blank}
+                        <div className="muted" style={{ fontSize: 12 }}>
+                          {supply.courier || blank}
+                        </div>
+                      </td>
                       <td>
                         <Status value={supply.status} />
                       </td>
                       <td>
                         {user.role === "owner" ? (
-                          <button
-                            className="btn small"
-                            onClick={() => {
-                              setSelected(variant)
-                              setAdjust({
-                                ...adjust,
-                                supplierId: supply.supplier?.id || "s0",
-                                courier: supply.courier || "J&T Express",
-                              })
-                            }}
-                          >
-                            Adjust stock
-                          </button>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              className="btn small"
+                              onClick={() => {
+                                setSelected(variant)
+                                setAdjust({
+                                  ...adjust,
+                                  supplierId: supply.supplier?.id || "s0",
+                                  courier: supply.courier || "J&T Express",
+                                })
+                              }}
+                            >
+                              Adjust stock
+                            </button>
+                            <button
+                              className="btn small"
+                              onClick={async () => {
+                                setLotsVariant(variant)
+                                setLotsRows(
+                                  await db.getBatchesForVariant(variant.id),
+                                )
+                              }}
+                            >
+                              Lots
+                            </button>
+                          </div>
                         ) : (
                           <span className="muted">View only</span>
                         )}
@@ -5788,6 +5863,80 @@ function Inventory() {
         <StockOrderDetails order={selected} close={() => setSelected(null)} />
       )}{" "}
       {create && <StockOrderForm close={() => setCreate(false)} />}
+      {lotsVariant && (
+        <Modal wide title="Stock Lots" onClose={() => setLotsVariant(null)}>
+          {(() => {
+            const prod = data.products.find(
+              (p) => p.id === lotsVariant.productId,
+            )
+            const openLots = lotsRows.filter((b) => b.remaining_qty > 0)
+            const nextOutId = openLots[0]?.id
+            const totalUnits = lotsRows.reduce(
+              (s, b) => s + Number(b.remaining_qty || 0),
+              0,
+            )
+            const totalVal = lotsRows.reduce(
+              (s, b) =>
+                s + Number(b.remaining_qty || 0) * Number(b.unit_cost || 0),
+              0,
+            )
+            const sourceLabel = (code = "") =>
+              code.startsWith("OPENING")
+                ? "Opening"
+                : code.startsWith("ADJ")
+                  ? "Adjustment"
+                  : "Purchase order"
+            return (
+              <>
+                <p>
+                  <strong>{prod?.name}</strong> · {lotsVariant.sku} · EU{" "}
+                  {lotsVariant.size} · {lotsVariant.color}
+                </p>
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Sales take the oldest lot first, and cancels return units to
+                  the same lot.
+                </p>
+                <p>
+                  <strong>Open lots:</strong> {openLots.length} ·{" "}
+                  <strong>Units in lots:</strong> {totalUnits} ·{" "}
+                  <strong>Value:</strong> {money(totalVal)}
+                </p>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th style={{ width: "32%" }}>Lot / Ref</th>
+                        <th style={{ width: "18%" }}>Received</th>
+                        <th style={{ width: "18%" }}>Source</th>
+                        <th style={{ width: "18%" }}>Remaining / Received</th>
+                        <th style={{ width: "14%" }}>Unit cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {lotsRows.map((b) => (
+                        <tr key={b.id}>
+                          <td>
+                            {b.batch_code}{" "}
+                            {b.id === nextOutId && (
+                              <span className="badge Pending">Next out</span>
+                            )}
+                          </td>
+                          <td>{date(b.date_received)}</td>
+                          <td>{sourceLabel(b.batch_code)}</td>
+                          <td>
+                            {b.remaining_qty} / {b.initial_qty}
+                          </td>
+                          <td>{money(b.unit_cost)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )
+          })()}
+        </Modal>
+      )}
       {selected && !selected.poNumber && (
         <Modal title="Adjust stock" onClose={() => setSelected(null)}>
           <p className="muted">
@@ -5832,7 +5981,7 @@ function Inventory() {
                   setAdjust({ ...adjust, courier: e.target.value })
                 }
               >
-                {["J&T Express", "LBC", "Supplier's own delivery", "Other"].map(
+                {["J&T Express", "LBC Express", "Supplier's own delivery", "Other"].map(
                   (item) => (
                     <option key={item}>{item}</option>
                   ),
@@ -5895,23 +6044,26 @@ function SuppliersPanel() {
         </button>
       </div>
       <div className="table-wrap">
-        <table>
+        <table className="admin-table">
           <thead>
             <tr>
-              <th>Supplier</th>
-              <th>Contact</th>
-              <th>Phone / Email</th>
-              <th>Address</th>
-              <th>Courier</th>
-              <th>Linked Brands</th>
-              <th></th>
+              <th style={{ width: "20%" }}>Supplier</th>
+              <th style={{ width: "20%" }}>Phone / Email</th>
+              <th style={{ width: "20%" }}>Address</th>
+              <th style={{ width: "13%" }}>Courier</th>
+              <th style={{ width: "19%" }}>Linked Brands</th>
+              <th style={{ width: "8%" }}></th>
             </tr>
           </thead>
           <tbody>
             {suppliers.map((s) => (
               <tr key={s.id}>
-                <td><strong>{s.name}</strong></td>
-                <td>{s.contactPerson || "—"}</td>
+                <td>
+                  <strong>{s.name}</strong>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {s.contactPerson || "—"}
+                  </div>
+                </td>
                 <td>
                   {s.phone || "—"}
                   {s.email ? <div className="muted">{s.email}</div> : null}
@@ -6018,7 +6170,6 @@ function StockOrdersPanel({ onSelect }) {
         <span>
           Suppliers are contacted outside the system (message, call, or email).
           Update the status here when the supplier confirms.
-          sending links and courier tracking require a backend.
         </span>
         <strong>{delayed} delayed</strong>
       </div>
@@ -6106,13 +6257,14 @@ function StockOrdersPanel({ onSelect }) {
   )
 }
 function StockOrderForm({ close }) {
-  const { data, user, run } = useApp()
+  const { data, user, run, notify } = useApp()
   const [form, setForm] = useState({
     supplierId: data.suppliers[0]?.id || "",
     dateOrdered: new Date().toISOString().slice(0, 10),
     expectedArrival: "",
+    status: "Ordered",
     notes: "",
-    lines: [{ productId: "", color: "", quantities: {} }],
+    lines: [{ productId: "", color: "", unitCost: "", quantities: {} }],
   })
   const supplier = data.suppliers.find((item) => item.id === form.supplierId)
   const products = data.products.filter((item) =>
@@ -6120,8 +6272,19 @@ function StockOrderForm({ close }) {
   )
   const save = async (event) => {
     event.preventDefault()
+    if (
+      form.expectedArrival &&
+      form.dateOrdered &&
+      form.expectedArrival < form.dateOrdered
+    ) {
+      return notify("Expected arrival cannot be earlier than Date ordered.")
+    }
     const items = []
-    for (const line of form.lines)
+    for (const line of form.lines) {
+      const hasQty = Object.values(line.quantities).some((q) => +q > 0)
+      if (hasQty && !(Number(line.unitCost) > 0)) {
+        return notify("Unit cost must be greater than 0.")
+      }
       for (const [size, qty] of Object.entries(line.quantities))
         if (+qty > 0) {
           const variant = data.productVariants.find(
@@ -6130,16 +6293,31 @@ function StockOrderForm({ close }) {
               item.color === line.color &&
               item.size === +size,
           )
-          if (variant) items.push({ variantId: variant.id, qty: +qty })
+          if (variant)
+            items.push({
+              variantId: variant.id,
+              qty: +qty,
+              unitCost: Number(line.unitCost),
+            })
         }
-    const result = await run(
-      () =>
-        db.createStockOrder(
-          { ...form, courier: supplier.usualCourier, items },
-          user,
-        ),
-      "Stock order created.",
-    )
+    }
+    if (!items.length) return notify("Enter at least one size quantity.")
+    const receiveNow = form.status === "Received now"
+    const result = await run(async () => {
+      const order = await db.createStockOrder(
+        {
+          ...form,
+          status: receiveNow ? "Ordered" : form.status,
+          courier: supplier.usualCourier,
+          items,
+        },
+        user,
+      )
+      if (receiveNow && order?.id) {
+        await db.receiveStockOrder(order.id)
+      }
+      return order
+    }, receiveNow ? "Stock order created and received." : "Stock order created.")
     if (result) close()
   }
   const lineSet = (index, changes) =>
@@ -6188,11 +6366,22 @@ function StockOrderForm({ close }) {
             <input
               required
               type="date"
+              min={form.dateOrdered || undefined}
               value={form.expectedArrival}
               onChange={(e) =>
                 setForm({ ...form, expectedArrival: e.target.value })
               }
             />
+          </Field>
+          <Field label="Status">
+            <select
+              value={form.status}
+              onChange={(e) => setForm({ ...form, status: e.target.value })}
+            >
+              <option value="Draft">Draft</option>
+              <option value="Ordered">Ordered</option>
+              <option value="Received now">Received now</option>
+            </select>
           </Field>
         </div>
         <Field label="Notes">
@@ -6248,6 +6437,18 @@ function StockOrderForm({ close }) {
                       <option key={item}>{item}</option>
                     ))}
                   </select>
+                </Field>
+                <Field label="Unit cost (₱)">
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={line.unitCost}
+                    onChange={(e) =>
+                      lineSet(index, { unitCost: e.target.value })
+                    }
+                  />
                 </Field>
               </div>
               {product && line.color && (
@@ -6489,8 +6690,7 @@ function StockOrderDetails({ order, close }) {
             Copy link
           </button>
           <small className="muted">
-            Prototype only: sending links and real courier tracking require a
-            backend.
+            Suppliers are contacted outside the system.
           </small>
         </div>
       )}
@@ -6524,7 +6724,7 @@ function StockOrderDetails({ order, close }) {
                 setShipping({ ...shipping, courier: e.target.value })
               }
             >
-              {["J&T Express", "LBC", "Supplier's own delivery", "Other"].map(
+              {["J&T Express", "LBC Express", "Supplier's own delivery", "Other"].map(
                 (item) => (
                   <option key={item}>{item}</option>
                 ),
@@ -6651,18 +6851,14 @@ function StockReceivedPanel({ onSelect }) {
         </select>
       </div>
       <div className="table-wrap">
-        <table>
+        <table className="admin-table">
           <thead>
             <tr>
-              <th>Date received</th>
-              <th>Product</th>
-              <th>EU size</th>
-              <th>Color</th>
-              <th>Supplier</th>
-              <th>Inbound courier</th>
-              <th>Tracking number</th>
-              <th>Quantity received</th>
-              <th>Reference</th>
+              <th style={{ width: "18%" }}>Date received</th>
+              <th style={{ width: "30%" }}>Product</th>
+              <th style={{ width: "26%" }}>Supplier</th>
+              <th style={{ width: "11%" }}>Quantity</th>
+              <th style={{ width: "15%" }}>Reference</th>
             </tr>
           </thead>
           <tbody>
@@ -6676,23 +6872,25 @@ function StockReceivedPanel({ onSelect }) {
               const order = data.stockOrders.find(
                 (item) => item.id === row.stockOrderId,
               )
+              const supName = data.suppliers.find(
+                (item) => item.id === row.supplierId,
+              )?.name
               return (
                 <tr key={row.id}>
                   <td>{datetime(row.dateReceived)}</td>
                   <td>
                     {product?.name}
-                    <div className="muted">{variant?.sku}</div>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {variant?.sku} · EU {variant?.size} · {variant?.color}
+                    </div>
                   </td>
-                  <td>EU {variant?.size}</td>
-                  <td>{variant?.color}</td>
                   <td>
-                    {
-                      data.suppliers.find((item) => item.id === row.supplierId)
-                        ?.name
-                    }
+                    {supName || blank}
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      {row.courier}
+                      {row.trackingNumber ? ` · ${row.trackingNumber}` : ""}
+                    </div>
                   </td>
-                  <td>{row.courier}</td>
-                  <td>{row.trackingNumber || blank}</td>
                   <td>{row.quantityReceived}</td>
                   <td>
                     <button
@@ -7653,6 +7851,8 @@ function Feedback() {
   const { data, user, run } = useApp()
   const [tab, setTab] = useState("Inquiries")
   const [selected, setSelected] = useState(null)
+  const [lotsVariant, setLotsVariant] = useState(null)
+  const [lotsRows, setLotsRows] = useState([])
   const [reply, setReply] = useState("")
   const rows = tab === "Inquiries" ? data.inquiries : data.reviews
   const submit = async (e) => {
@@ -8919,16 +9119,6 @@ function ProductCard({ p }) {
           alt={p.name}
           loading="lazy"
           decoding="async"
-          style={
-            p.name === "Novablast 6 Women's"
-              ? {
-                  objectFit: "contain",
-                  objectPosition: "center center",
-                  padding: "4%",
-                  background: "#ffffff",
-                }
-              : undefined
-          }
           onLoadFirst={() => {
             if (p.colorGalleries) {
               Object.values(p.colorGalleries).forEach((imgs) => {
@@ -10117,8 +10307,9 @@ function ProductDetail() {
             />
             Delivery nationwide ·{" "}
             {data.organization[0].settings.couriers[0].estimatedDays}–
-            {data.organization[0].settings.couriers.at(-1).estimatedDays} days ·
-            Free over {money(data.organization[0].settings.freeShippingMinimum)}
+            {data.organization[0].settings.couriers.at(-1).estimatedDays} days
+            {Number(data.organization[0].settings.freeShippingMinimum || 0) > 0 &&
+              ` · Free over ${money(data.organization[0].settings.freeShippingMinimum)}`}
           </div>
           <button
             className="text-link"
@@ -10504,11 +10695,12 @@ function Checkout() {
   const { data, user, cart, setCartSaved, run, navigate, notify } = useApp()
   const [address, setAddress] = useState({
     address: user.address || "",
-    city: user.city || "",
-    province: user.province || "",
-    contactNumber: user.phone || "",
+    city: user.city || "City of Bacolod",
+    province: user.province || "Negros Occidental",
+    contactNumber: (user.phone || "").replace(/^\+63/, "").replace(/^0+/, ""),
   })
-  const [edit, setEdit] = useState(false)
+  const [addrErrors, setAddrErrors] = useState({})
+  const [edit, setEdit] = useState(true)
   const settings = data.organization[0].settings
   const [courier, setCourier] = useState(settings.couriers[0].name)
   const [payment, setPayment] = useState(
@@ -10528,19 +10720,25 @@ function Checkout() {
     qty: c.qty,
   }))
   const subtotal = items.reduce((n, x) => n + productPrice(x.p) * x.qty, 0)
+  const freeMin = Number(settings.freeShippingMinimum || 0)
   const shipping =
-    subtotal >= settings.freeShippingMinimum
+    freeMin > 0 && subtotal >= freeMin
       ? 0
       : settings.couriers.find((c) => c.name === courier)?.shippingFee || 0
   const total = subtotal + shipping
   const place = async () => {
-    if (
-      !address.address ||
-      !address.city ||
-      !address.province ||
-      !address.contactNumber
-    )
-      return notify("Complete your delivery address and phone.")
+    const errs = {}
+    if (!address.province) errs.province = "Select a province."
+    if (!address.city) errs.city = "Select a city or municipality."
+    if (!address.address.trim()) errs.address = "Enter your street address."
+    if (!/^9\d{9}$/.test(address.contactNumber))
+      errs.contactNumber = "Enter 10 digits starting with 9."
+    if (Object.keys(errs).length) {
+      setAddrErrors(errs)
+      setEdit(true)
+      return notify("Please complete the delivery address and contact number.")
+    }
+    setAddrErrors({})
     setPlacing(true)
     let result = await run(async () => {
       const order = await db.saveSale(
@@ -10558,17 +10756,11 @@ function Checkout() {
           deliveryAddress: address.address,
           deliveryCity: address.city,
           deliveryProvince: address.province,
-          contactNumber: address.contactNumber,
+          contactNumber: `+63${address.contactNumber}`,
           courier,
         },
         user,
       )
-      await db.update("customers", user.id, {
-        address: address.address,
-        city: address.city,
-        province: address.province,
-        phone: address.contactNumber,
-      })
       return order
     }, "Your order has been placed!")
     if (result) {
@@ -10621,26 +10813,80 @@ function Checkout() {
             </div>
             {edit ? (
               <div className="form-grid">
-                {[
-                  ["address", "Street address"],
-                  ["city", "City"],
-                  ["province", "Province"],
-                  ["contactNumber", "Contact number"],
-                ].map(([key, label]) => (
-                  <Field label={label}>
+                <Field label="Province" error={addrErrors.province}>
+                  <select
+                    required
+                    value={address.province}
+                    onChange={(e) =>
+                      setAddress({
+                        ...address,
+                        province: e.target.value,
+                        city: "",
+                      })
+                    }
+                  >
+                    <option value="">Select province</option>
+                    {psgcData.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="City / Municipality" error={addrErrors.city}>
+                  <select
+                    required
+                    disabled={!address.province}
+                    value={address.city}
+                    onChange={(e) =>
+                      setAddress({ ...address, city: e.target.value })
+                    }
+                  >
+                    <option value="">Select city / municipality</option>
+                    {(
+                      psgcData.find((p) => p.name === address.province)
+                        ?.cities || []
+                    ).map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Street address" error={addrErrors.address}>
+                  <input
+                    required
+                    value={address.address}
+                    onChange={(e) =>
+                      setAddress({ ...address, address: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field label="Contact number" error={addrErrors.contactNumber}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <span className="muted" style={{ whiteSpace: "nowrap" }}>
+                      +63
+                    </span>
                     <input
                       required
-                      value={address[key]}
-                      onChange={(e) =>
-                        setAddress({ ...address, [key]: e.target.value })
-                      }
+                      inputMode="numeric"
+                      maxLength={10}
+                      placeholder="9XXXXXXXXX"
+                      value={address.contactNumber}
+                      onChange={(e) => {
+                        const digits = e.target.value
+                          .replace(/\D/g, "")
+                          .replace(/^0+/, "")
+                          .slice(0, 10)
+                        setAddress({ ...address, contactNumber: digits })
+                      }}
                     />
-                  </Field>
-                ))}
+                  </div>
+                </Field>
               </div>
             ) : (
               <p className="muted">
-                {user.name} · {address.contactNumber}
+                {user.name} · +63{address.contactNumber}
                 <br />
                 {address.address}, {address.city}, {address.province}
               </p>
@@ -10695,7 +10941,7 @@ function Checkout() {
               />{" "}
               03 / Shipping option
             </h3>
-            {settings.couriers.map((c) => (
+            {settings.couriers.filter((c) => c.enabled !== false).map((c) => (
               <label
                 className="card clickable"
                 style={{
@@ -10720,7 +10966,7 @@ function Checkout() {
                   </small>
                 </strong>
                 <span className="amber">
-                  {subtotal >= settings.freeShippingMinimum
+                  {freeMin > 0 && subtotal >= freeMin
                     ? "FREE"
                     : money(c.shippingFee)}
                 </span>
@@ -10786,7 +11032,7 @@ function Checkout() {
               className="muted"
               style={{ fontSize: 11, textAlign: "center", marginTop: 16 }}
             >
-              Your order is saved securely in this browser.
+              Your order is saved securely.
             </p>
           </div>
         </div>
@@ -10858,18 +11104,24 @@ function MyOrders() {
   const [rating, setRating] = useState(null)
   const [score, setScore] = useState(5)
   const [comment, setComment] = useState("")
+  const [cancelOrder, setCancelOrder] = useState(null)
+  const [cancelReason, setCancelReason] = useState("")
+  const [cancelOther, setCancelOther] = useState("")
+  const [refundOrder, setRefundOrder] = useState(null)
+  const [refundReason, setRefundReason] = useState("")
+  const [refundOther, setRefundOther] = useState("")
   const tabs = [
     "All",
     "Pending",
     "Processing",
-    "Shipped",
-    "Delivered",
+    "Completed",
     "Cancelled",
+    "Refunded",
   ]
   const summaryStatuses = [
     "Pending",
     "Processing",
-    "Shipped",
+    "Completed",
     "Cancelled",
     "Voided",
     "Refunded",
@@ -10982,16 +11234,16 @@ function MyOrders() {
               <button className="btn small" onClick={() => setDetail(t)}>
                 <Truck size={14} /> Track order
               </button>
-              {(t.status === "Delivered" ||
+              {(t.status === "Completed" ||
                 summaryStatuses.includes(t.status)) && (
                 <button
                   className="btn small"
                   onClick={() =>
-                    t.status === "Delivered" ? setReceipt(t) : setSummary(t)
+                    t.status === "Completed" ? setReceipt(t) : setSummary(t)
                   }
                 >
                   <Receipt size={14} />{" "}
-                  {t.status === "Delivered"
+                  {t.status === "Completed"
                     ? "View receipt"
                     : "View order summary"}
                 </button>
@@ -11000,18 +11252,38 @@ function MyOrders() {
                 <button
                   className="btn small danger"
                   onClick={() => {
-                    let reason = window.prompt(
-                      "Why are you cancelling? (required)",
-                    )
-                    if (reason?.trim())
-                      run(
-                        () => db.changeOrder(t.id, "Cancelled", user, reason),
-                        "Order cancelled and stock restored.",
-                      )
+                    setCancelOrder(t)
+                    setCancelReason("")
+                    setCancelOther("")
                   }}
                 >
                   Cancel order
                 </button>
+              )}
+              {t.status === "Completed" &&
+                !["Pending", "Approved"].includes(
+                  (data.refunds || []).find((r) => r.transactionId === t.id)
+                    ?.status,
+                ) && (
+                  <button
+                    className="btn small danger"
+                    onClick={() => {
+                      setRefundOrder(t)
+                      setRefundReason("")
+                      setRefundOther("")
+                    }}
+                  >
+                    Request Refund
+                  </button>
+                )}
+              {(data.refunds || []).find((r) => r.transactionId === t.id) && (
+                <span className="muted" style={{ alignSelf: "center" }}>
+                  Refund:{" "}
+                  {
+                    (data.refunds || []).find((r) => r.transactionId === t.id)
+                      .status
+                  }
+                </span>
               )}
               <button className="btn small" onClick={() => buyAgain(t)}>
                 <RotateCcw size={14} /> Buy again
@@ -11036,6 +11308,142 @@ function MyOrders() {
           </div>
         </div>
       ))}
+      {refundOrder && (
+        <Modal
+          title="Request a refund"
+          onClose={() => setRefundOrder(null)}
+        >
+          <p className="muted">
+            Order #{refundOrder.recordNumber || refundOrder.id.slice(0, 8)} ·{" "}
+            {money(refundOrder.total)}
+          </p>
+          <Field label="Reason (required)">
+            <select
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+            >
+              <option value="">Select a reason</option>
+              <option value="Wrong item">Wrong item</option>
+              <option value="Wrong size">Wrong size</option>
+              <option value="Item damaged">Item damaged</option>
+              <option value="Not as described">Not as described</option>
+              <option value="Changed my mind">Changed my mind</option>
+              <option value="Other">Other</option>
+            </select>
+          </Field>
+          {refundReason === "Other" && (
+            <Field label="Please specify (required)">
+              <textarea
+                value={refundOther}
+                onChange={(e) => setRefundOther(e.target.value)}
+                placeholder="Enter your reason..."
+              />
+            </Field>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => setRefundOrder(null)}
+            >
+              Keep order
+            </button>
+            <button
+              className="btn danger"
+              type="button"
+              disabled={
+                !refundReason ||
+                (refundReason === "Other" && !refundOther.trim())
+              }
+              onClick={async () => {
+                const finalReason =
+                  refundReason === "Other" ? refundOther.trim() : refundReason
+                const res = await run(
+                  () =>
+                    db.requestRefund(
+                      refundOrder.id,
+                      refundOrder.total,
+                      finalReason,
+                    ),
+                  "Refund requested.",
+                )
+                if (res !== null) setRefundOrder(null)
+              }}
+            >
+              Submit request
+            </button>
+          </div>
+        </Modal>
+      )}
+      {cancelOrder && (
+        <Modal
+          title="Cancel this order?"
+          onClose={() => setCancelOrder(null)}
+        >
+          <p className="muted">
+            Order #{cancelOrder.recordNumber || cancelOrder.id.slice(0, 8)} ·{" "}
+            {money(cancelOrder.total)}
+          </p>
+          <Field label="Reason (required)">
+            <select
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+            >
+              <option value="">Select a reason</option>
+              <option value="Changed my mind">Changed my mind</option>
+              <option value="Ordered by mistake">Ordered by mistake</option>
+              <option value="Found a better price">Found a better price</option>
+              <option value="Delivery takes too long">
+                Delivery takes too long
+              </option>
+              <option value="Other">Other</option>
+            </select>
+          </Field>
+          {cancelReason === "Other" && (
+            <Field label="Please specify (required)">
+              <textarea
+                value={cancelOther}
+                onChange={(e) => setCancelOther(e.target.value)}
+                placeholder="Enter your reason..."
+              />
+            </Field>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => setCancelOrder(null)}
+            >
+              Keep order
+            </button>
+            <button
+              className="btn danger"
+              type="button"
+              disabled={
+                !cancelReason ||
+                (cancelReason === "Other" && !cancelOther.trim())
+              }
+              onClick={async () => {
+                const finalReason =
+                  cancelReason === "Other" ? cancelOther.trim() : cancelReason
+                const res = await run(
+                  () =>
+                    db.changeOrder(
+                      cancelOrder.id,
+                      "Cancelled",
+                      user,
+                      finalReason,
+                    ),
+                  "Order cancelled and stock restored.",
+                )
+                if (res !== null) setCancelOrder(null)
+              }}
+            >
+              Confirm cancel
+            </button>
+          </div>
+        </Modal>
+      )}
       {detail && (
         <Modal title="Track your order" onClose={() => setDetail(null)}>
           <p>

@@ -405,8 +405,13 @@ export async function login(email, password) {
     password,
   })
   if (error) throw new Error(error.message || "Incorrect email or password.")
+  const appUser = await buildAppUser(data.user)
+  if (appUser?.role === "customer") {
+    const { error: ensureErr } = await supabase.rpc("ensure_jacoh_customer_profile")
+    if (ensureErr) console.warn("[db] ensure_jacoh_customer_profile:", ensureErr.message)
+  }
   await loadOrderData(activeOrgId)
-  return buildAppUser(data.user)
+  return appUser
 }
 
 export async function signup(portal, data) {
@@ -431,25 +436,15 @@ export async function signup(portal, data) {
   if (signUpErr) throw new Error(signUpErr.message)
   if (!authData.user) throw new Error("Sign up failed.")
 
-  if (activeOrgId) {
-    await supabase.from("customers").insert({
-      organization_id: activeOrgId,
-      profile_id: authData.user.id,
-      first_name: data.firstName.trim(),
-      last_name: data.lastName.trim(),
-      email: data.email.trim().toLowerCase(),
-      phone: data.phone,
-      type: "Registered",
-      is_walk_in: false,
-      status: "active",
-    })
+  if (authData.session && activeOrgId) {
+    await supabase.rpc("ensure_jacoh_customer_profile")
   }
   return buildAppUser(authData.user)
 }
 
 async function loadOrderData(orgId) {
   if (!orgId) return
-  const [txRows, itemRows, histRows, refundRows, supRows, batchRows] = await Promise.all([
+  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
       return []
@@ -468,9 +463,48 @@ async function loadOrderData(orgId) {
     }),
     getSuppliers(),
     getInventoryBatches(),
+    fetchAll("stock_orders", orgId).catch(() => []),
+    fetchAll("stock_order_items", orgId).catch(() => []),
+    fetchAll("stock_received", orgId).catch(() => []),
   ])
   store.suppliers = supRows
   store.inventoryBatches = batchRows
+  store.stockOrders = soRows.map((o) => ({
+    id: o.id,
+    organizationId: o.organization_id,
+    poNumber: o.po_number,
+    supplierId: o.supplier_id,
+    dateOrdered: o.date_ordered,
+    expectedArrival: o.expected_arrival,
+    notes: o.notes || "",
+    status: o.status,
+    courier: o.courier || "",
+    trackingNumber: o.tracking_number || "",
+    receivedAt: o.received_at || null,
+    createdBy: o.created_by || null,
+    createdByRole: o.created_by_role || null,
+  }))
+  store.stockOrderItems = soiRows.map((i) => ({
+    id: i.id,
+    organizationId: i.organization_id,
+    stockOrderId: i.stock_order_id,
+    variantId: i.variant_id,
+    orderedQty: Number(i.ordered_qty || 0),
+    receivedQty: Number(i.received_qty || 0),
+    unitCost: i.unit_cost !== null ? Number(i.unit_cost) : null,
+  }))
+  store.stockReceived = srRows.map((r) => ({
+    id: r.id,
+    organizationId: r.organization_id,
+    stockOrderId: r.stock_order_id,
+    variantId: r.variant_id,
+    supplierId: r.supplier_id,
+    courier: r.courier || "",
+    trackingNumber: r.tracking_number || "",
+    quantityReceived: Number(r.quantity_received || 0),
+    dateReceived: r.date_received,
+    reference: r.reference || "",
+  }))
   store.transactions = txRows.map((t) => ({
     id: t.id,
     organizationId: t.organization_id,
@@ -533,6 +567,9 @@ async function loadOrderData(orgId) {
       requestedAt: r.requested_at || r.created_at,
       processedBy: r.processed_by || null,
       processedAt: r.processed_at || null,
+      staffNote: r.staff_note || "",
+      forwardedAt: r.forwarded_at || null,
+      forwardedBy: r.forwarded_by || null,
     }
   })
 }
@@ -544,6 +581,9 @@ export async function saveSale(payload) {
     qty: it.qty,
   }))
   const isOnline = payload.channel === "online-order"
+  if (isOnline) {
+    await supabase.rpc("ensure_jacoh_customer_profile")
+  }
   const rpcName = isOnline ? "place_online_order" : "record_walk_in_sale"
   const params = isOnline
     ? {
@@ -566,7 +606,13 @@ export async function saveSale(payload) {
         p_discount: Number(payload.discount || 0),
       }
   const { data, error } = await supabase.rpc(rpcName, params)
-  if (error) throw new Error(error.message)
+  if (error) {
+    if (/Insufficient stock in inventory batches/i.test(error.message)) {
+      console.error("[db] over-sell:", error.message)
+      throw new Error("Not enough stock available for this item.")
+    }
+    throw new Error(error.message)
+  }
   await loadOrderData(orgId)
   return data
 }
@@ -603,6 +649,17 @@ export async function getInventoryBatches() {
     remainingQty: Number(b.remaining_qty || 0),
     unitCost: Number(b.unit_cost || 0),
   }))
+}
+
+export async function getBatchesForVariant(variantId) {
+  const { data, error } = await supabase
+    .from("inventory_batches")
+    .select("*")
+    .eq("variant_id", variantId)
+    .order("date_received", { ascending: true })
+    .order("created_at", { ascending: true })
+  if (error || !data) return []
+  return data
 }
 
 export async function receiveStock(variantId, qty, unitCost, supplierId = null, reference = "") {
@@ -682,6 +739,9 @@ export async function getRefunds() {
     requestedAt: r.requested_at,
     processedBy: r.processed_by || null,
     processedAt: r.processed_at || null,
+    staffNote: r.staff_note || "",
+    forwardedAt: r.forwarded_at || null,
+    forwardedBy: r.forwarded_by || null,
   }))
 }
 
@@ -705,6 +765,9 @@ export async function getRefundForTransaction(transactionId) {
     requestedAt: data.requested_at,
     processedBy: data.processed_by || null,
     processedAt: data.processed_at || null,
+    staffNote: data.staff_note || "",
+    forwardedAt: data.forwarded_at || null,
+    forwardedBy: data.forwarded_by || null,
   }
 }
 
@@ -740,6 +803,16 @@ export async function decideRefund(refundId, approve) {
   return data
 }
 
+export async function forwardRefund(refundId, staffNote) {
+  const { data, error } = await supabase.rpc("forward_refund", {
+    p_refund_id: refundId,
+    p_staff_note: staffNote,
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
 export async function changeOrder(transactionId, action, user, reason, courier) {
   const { data: current, error: fetchErr } = await supabase
     .from("transactions")
@@ -748,7 +821,22 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
     .single()
   if (fetchErr) throw new Error(fetchErr.message)
   if (current.status === "Cancelled" || current.status === "Refunded") {
-    throw new Error(`Cannot change an order that is already ${current.status}.`)
+    throw new Error("This order can no longer be cancelled.")
+  }
+  if (action === "Cancelled") {
+    if (current.status === "Completed") {
+      throw new Error("This order can no longer be cancelled.")
+    }
+    if (current.status === "Processing" && user?.role === "customer") {
+      throw new Error("This order can no longer be cancelled.")
+    }
+    const { data: cancelled, error: cancelErr } = await supabase.rpc("cancel_order", {
+      p_transaction_id: transactionId,
+      p_reason: reason || "",
+    })
+    if (cancelErr) throw new Error(cancelErr.message)
+    await loadOrderData(current.organization_id || activeOrgId)
+    return cancelled
   }
   const allowedNext = {
     Pending: "Processing",
@@ -821,38 +909,62 @@ export async function adjustStock(variantId, qtyDelta, note = "Manual adjustment
   return true
 }
 
-export async function createStockOrder(payload) {
+export async function createStockOrder(payload, user = null) {
   const orgId = payload.organizationId || activeOrgId || store.organization[0]?.id
-  const { data, error } = await supabase
+  const poNumber = payload.poNumber || `PO-${Date.now().toString().slice(-6)}`
+  const { data: order, error } = await supabase
     .from("stock_orders")
     .insert({
       organization_id: orgId,
       supplier_id: payload.supplierId,
-      variant_id: payload.variantId,
-      qty_ordered: Number(payload.qtyOrdered || payload.qty || 0),
-      unit_cost: Number(payload.unitCost || 0),
+      po_number: poNumber,
+      date_ordered: payload.dateOrdered || new Date().toISOString().slice(0, 10),
+      expected_arrival: payload.expectedArrival || null,
       status: payload.status || "Ordered",
+      courier: payload.courier || "",
       notes: payload.notes || "",
+      created_by_role: user?.role || "staff",
     })
     .select()
     .single()
   if (error) throw new Error(error.message)
-  if (store.organization[0]?.id === data.id) {
-    store.organization[0] = {
-      ...store.organization[0],
-      name: data.name,
-      businessName: data.business_name || data.name,
-      tagline: data.tagline || "",
-      address: data.address || "",
-      phone: data.phone || "",
-      email: data.email || "",
-      settings: data.settings,
-    }
+
+  if (payload.items?.length) {
+    const rows = payload.items.map((it) => ({
+      organization_id: orgId,
+      stock_order_id: order.id,
+      variant_id: it.variantId,
+      ordered_qty: Number(it.qty || 0),
+      unit_cost: Number(it.unitCost || 0),
+    }))
+    const { error: iErr } = await supabase.from("stock_order_items").insert(rows)
+    if (iErr) throw new Error(iErr.message)
   }
+
+  await loadOrderData(orgId)
+  return order
+}
+
+export async function receiveStockOrder(orderId) {
+  const { data, error } = await supabase.rpc("receive_stock_order", { p_order_id: orderId })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
+  return data
+}
+
+export async function cancelStockOrder(orderId, reason) {
+  const { data, error } = await supabase.rpc("cancel_stock_order", {
+    p_order_id: orderId,
+    p_reason: reason,
+  })
+  if (error) throw new Error(error.message)
+  await loadOrderData(data?.organization_id || activeOrgId || store.organization[0]?.id)
   return data
 }
 
 export async function updateStockOrderStatus(orderId, status, extra = {}) {
+  if (status === "Received") return receiveStockOrder(orderId)
+  if (status === "Cancelled") return cancelStockOrder(orderId, extra.reason || extra.cancelReason || "")
   const orgId = activeOrgId || store.organization[0]?.id
   const { data, error } = await supabase
     .from("stock_orders")
@@ -1236,8 +1348,22 @@ export async function setInquiryStatus(inquiryId, status) {
   }
   return data
 }
-export async function saveInquiry() {
-  throw Error(STAGE_B_MSG)
+export async function saveInquiry(payload) {
+  const orgId = activeOrgId || store.organization[0]?.id
+  const { data, error } = await supabase
+    .from("inquiries")
+    .insert({
+      organization_id: orgId,
+      customer_id: payload.customerId || null,
+      transaction_id: payload.transactionId || null,
+      rating: payload.rating || null,
+      message: payload.message || payload.comment || "",
+      status: "Open",
+    })
+    .select("*")
+    .single()
+  if (error) throw new Error(error.message)
+  return data
 }
 export async function saveCart() {
   return null
