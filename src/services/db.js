@@ -140,6 +140,7 @@ export async function seed() {
   if (!org) throw new Error(`Organization "${slug}" not found in Supabase.`)
   activeOrgId = org.id
 
+  const { data: { session } } = await supabase.auth.getSession()
   const [catRows, brandRows, prodRows, imgRows, varRows, revRows, custRows] =
     await Promise.all([
       fetchAll("categories", org.id),
@@ -148,10 +149,12 @@ export async function seed() {
       fetchAll("product_images", org.id, "sort_order"),
       fetchAll("product_variants", org.id),
       fetchAll("reviews", org.id),
-      fetchAll("customers", org.id).catch((err) => {
-        console.error("[db] fetchAll(customers) failed:", err)
-        return []
-      }),
+      session?.user
+        ? fetchAll("customers", org.id).catch((err) => {
+            console.error("[db] fetchAll(customers) failed:", err)
+            return []
+          })
+        : Promise.resolve([]),
     ])
 
   store.customers = custRows.map((c) => ({
@@ -444,6 +447,8 @@ export async function signup(portal, data) {
 
 async function loadOrderData(orgId) {
   if (!orgId) return
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session?.user) return
   const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
