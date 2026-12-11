@@ -927,3 +927,19 @@ button:disabled,
   white-space: normal;
   word-break: break-word;
 }
+
+@media (max-width: 480px) {
+  .store-header-main,
+  .store-nav {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .store-header-main > *,
+  .store-nav > * {
+    min-width: 0;
+  }
+  .store-actions {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+}
