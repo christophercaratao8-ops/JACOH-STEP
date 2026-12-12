@@ -8993,7 +8993,7 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
                     onChange={(event) => setSearch(event.target.value)}
                     onFocus={() => setFocus(true)}
                     onBlur={() => setTimeout(() => setFocus(false), 200)}
-                    placeholder="Search shoes, boots, brands..."
+                    placeholder="Search shoes..."
                     aria-label="Search catalog"
                   />
                 </div>
