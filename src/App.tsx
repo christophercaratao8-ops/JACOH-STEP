@@ -2410,15 +2410,21 @@ function StaffOpsDashboard() {
     ],
     [
       "Orders to pack",
-      data.transactions.filter((order) =>
-        ["Pending", "Processing"].includes(order.status),
+      data.transactions.filter(
+        (order) =>
+          order.channel === "online-order" &&
+          adminOrderLabel(order) === "Placed",
       ).length,
-      "orders?status=Pending",
+      "orders?status=Placed",
       Package,
     ],
     [
       "Orders to ship",
-      data.transactions.filter((order) => order.status === "Packed").length,
+      data.transactions.filter(
+        (order) =>
+          order.channel === "online-order" &&
+          adminOrderLabel(order) === "Packed",
+      ).length,
       "orders?status=Packed",
       Truck,
     ],
@@ -2465,6 +2471,16 @@ function manilaDateKey(d) {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date(d))
+}
+
+function adminOrderLabel(t) {
+  if (!t) return ""
+  if (t.status === "Cancelled" || t.status === "Refunded") return t.status
+  if (t.fulfillmentStage) return t.fulfillmentStage
+  if (t.status === "Pending") return "Placed"
+  if (t.status === "Processing") return "Packed"
+  if (t.status === "Completed") return "Delivered"
+  return t.status
 }
 
 function calcNetRevenue(data, startKey, endKey) {
@@ -2798,7 +2814,7 @@ function StaffDashboard() {
                   <td>{nice(t.channel)}</td>
                   <td>{money(t.total)}</td>
                   <td>
-                    <Status value={t.status} />
+                    <Status value={adminOrderLabel(t)} />
                   </td>
                 </tr>
               ))}
@@ -4207,7 +4223,7 @@ function Customers() {
                   {t.recordNumber || `#${t.id.slice(0, 8)}`} · {date(t.date)}
                 </span>
                 <span>
-                  {money(t.total)} <Status value={t.status} />
+                  {money(t.total)} <Status value={adminOrderLabel(t)} />
                 </span>
               </div>
             ))}
@@ -4763,13 +4779,13 @@ function OrderSummaryView({ transaction: requestedTransaction, close }) {
             </p>
             <p className="muted">{datetime(transaction.date)}</p>
           </div>
-          <Status value={transaction.status} />
+          <Status value={adminOrderLabel(transaction)} />
         </header>
 
         <section className="order-summary-section">
           {stopped ? (
             <div className="order-summary-stopped">
-              <Status value={transaction.status} />
+              <Status value={adminOrderLabel(transaction)} />
               <div>
                 <strong>{transaction.status} order</strong>
                 <p>{reason || "No reason provided."}</p>
@@ -4925,12 +4941,13 @@ function OrderDetail({ transaction, close }) {
   const history = data.orderStatusHistory
     .filter((h) => h.transactionId === t.id)
     .sort((a, b) => new Date(a.date) - new Date(b.date))
+  const stage = adminOrderLabel(t)
   const next = {
-    Pending: "Processing",
-    Processing: "Completed",
-  }[t.status]
-  const allowedCancel =
-    user.role === "owner" && ["Pending", "Processing"].includes(t.status)
+    Placed: "Packed",
+    Packed: "Shipped",
+    Shipped: "Delivered",
+  }[stage]
+  const allowedCancel = ["Placed", "Packed"].includes(stage)
   const confirm = async (e) => {
     e.preventDefault()
     let result = await run(
@@ -4946,7 +4963,7 @@ function OrderDetail({ transaction, close }) {
     }
   }
   const simulate = async () => {
-    if (t.status !== "Shipped") return
+    if (adminOrderLabel(t) !== "Shipped") return
     let nextStage = Math.min(4, (t.trackingStage || 2) + 1)
     if (nextStage === 4) {
       setAction("Delivered")
@@ -4975,7 +4992,7 @@ function OrderDetail({ transaction, close }) {
             marginBottom: 18,
           }}
         >
-          <Status value={t.status} />
+          <Status value={adminOrderLabel(t)} />
           <span className="muted">
             {datetime(t.date)} · {nice(t.channel)}
           </span>
@@ -5064,26 +5081,28 @@ function OrderDetail({ transaction, close }) {
         {t.channel === "online-order" && (
           <>
             <h3 style={{ marginTop: 24 }}>Tracking timeline</h3>
-            {[
-              "Order Placed",
-              "Processing",
-              "Shipped",
-              "Out for Delivery",
-              "Delivered",
-            ].map((x, i) => (
-              <div
-                key={x}
-                className="progress-line"
-                style={{ opacity: i <= (t.trackingStage || 0) ? 1 : 0.35 }}
-              >
-                <strong>{x}</strong>
-                {x === "Shipped" && t.trackingNumber && (
-                  <div className="muted">
-                    {t.courier} · {t.trackingNumber}
-                  </div>
-                )}
-              </div>
-            ))}
+            {(() => {
+              const steps = ["Placed", "Packed", "Shipped", "Delivered"]
+              const cur = adminOrderLabel(t)
+              const curIdx = steps.indexOf(cur)
+              return steps.map((x, i) => (
+                <div
+                  key={x}
+                  className="progress-line"
+                  style={{ opacity: curIdx >= 0 && i <= curIdx ? 1 : 0.35 }}
+                >
+                  <strong>{x}</strong>
+                  {x === "Shipped" &&
+                    ["Shipped", "Delivered"].includes(cur) &&
+                    (t.courier || t.trackingNumber) && (
+                      <div className="muted">
+                        {t.courier}
+                        {t.trackingNumber ? ` · ${t.trackingNumber}` : ""}
+                      </div>
+                    )}
+                </div>
+              ))
+            })()}
             {t.status === "Shipped" && (
               <button className="btn small" onClick={simulate}>
                 Simulate courier update
@@ -5097,7 +5116,8 @@ function OrderDetail({ transaction, close }) {
             <b>
               {h.note?.startsWith("Refund ")
                 ? h.note.split(":")[0]
-                : h.status}
+                : h.note?.match(/Stage moved to (Placed|Packed|Shipped|Delivered)/)?.[1] ||
+                  adminOrderLabel({ status: h.status })}
             </b>{" "}
             <span className="muted">· {datetime(h.date)}</span>
             <div className="muted">
@@ -5368,9 +5388,7 @@ function Sales() {
           .toLowerCase()
           .includes(search.toLowerCase()) &&
         (!from || transaction.date.slice(0, 10) >= from) &&
-        (!status ||
-          transaction.status === status ||
-          (status === "Pending" && transaction.status === "Processing")) &&
+        (!status || adminOrderLabel(transaction) === status) &&
         (!courier || transaction.courier === courier) &&
         (!payment || transaction.paymentMethod === payment)
       )
@@ -5432,7 +5450,7 @@ function Sales() {
             >
               <option value="">All statuses</option>
               <option value="Pending">Pending</option>
-              {["Packed", "Shipped", "Delivered", "Cancelled"].map((item) => (
+              {["Placed", "Packed", "Shipped", "Delivered", "Cancelled", "Refunded"].map((item) => (
                 <option key={item}>{item}</option>
               ))}
             </select>
@@ -5511,7 +5529,7 @@ function Sales() {
                         {transaction.paymentMethod}
                       </td>
                       <td>
-                        <Status value={statusLabel(transaction.status)} />
+                        <Status value={adminOrderLabel(transaction)} />
                       </td>
                       <td>{money(transaction.total)}</td>
                     </>

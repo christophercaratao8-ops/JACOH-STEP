@@ -943,3 +943,15 @@ button:disabled,
     flex-shrink: 0;
   }
 }
+
+.badge.Placed {
+  background: #C89B3C;
+  color: #17120b;
+}
+.badge.Packed {
+  background: #7A2342;
+}
+.badge.Delivered {
+  background: #8FA05A;
+  color: #10120b;
+}
