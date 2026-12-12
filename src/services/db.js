@@ -1418,3 +1418,36 @@ export async function getSalesAnalyticsPayments(filters = {}) {
   if (error) throw new Error(error.message)
   return data || []
 }
+
+export async function fetchVariantStockStatus(orgId) {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) return []
+  const { data, error } = await supabase
+    .from("v_variant_stock_status")
+    .select("*")
+    .eq("organization_id", targetOrgId)
+  if (error) throw new Error(error.message)
+  return data || []
+}
+
+export async function fetchAdminStockAlerts(orgId) {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) return []
+  const { data, error } = await supabase
+    .from("admin_stock_alerts")
+    .select("*")
+    .eq("organization_id", targetOrgId)
+    .is("cleared_at", null)
+    .order("created_at", { ascending: false })
+  if (error) throw new Error(error.message)
+  return data || []
+}
+
+export async function markStockAlertRead(alertId) {
+  if (!alertId) return null
+  const { error } = await supabase.rpc("mark_stock_alert_read", {
+    p_alert_id: alertId,
+  })
+  if (error) throw new Error(error.message)
+  return true
+}
