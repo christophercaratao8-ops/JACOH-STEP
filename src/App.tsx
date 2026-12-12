@@ -4546,7 +4546,7 @@ function SaleForm({ close, onSaved }) {
                 setForm({ ...form, paymentMethod: e.target.value })
               }
             >
-              {["Cash", "GCash", "Maya", "Card"].map((x) => (
+              {["Cash", "GCash", "Maya", "QR Ph"].map((x) => (
                 <option>{x}</option>
               ))}
             </select>
@@ -5632,7 +5632,7 @@ function Sales() {
             onChange={(event) => setPayment(event.target.value)}
           >
             <option value="">All payment methods</option>
-            {["Cash", "GCash", "Maya", "Card"].map((item) => (
+            {["Cash", "GCash", "Maya", "QR Ph"].map((item) => (
               <option key={item}>{item}</option>
             ))}
           </select>
