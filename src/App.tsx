@@ -710,7 +710,8 @@ function FootwearSizeGuide({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 function useApp() {
