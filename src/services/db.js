@@ -96,6 +96,18 @@ const store = {
 
 let activeOrgId = null
 
+async function ensureOrgId() {
+  if (activeOrgId) return activeOrgId
+  if (store.organization[0]?.id) {
+    activeOrgId = store.organization[0].id
+    return activeOrgId
+  }
+  const { data, error } = await supabase.from("organizations").select("id").limit(1).single()
+  if (error || !data?.id) throw new Error(error?.message || "Organization not found.")
+  activeOrgId = data.id
+  return activeOrgId
+}
+
 async function fetchAll(table, orgId, orderCol = "created_at") {
   const rows = []
   let from = 0
@@ -337,23 +349,36 @@ async function buildAppUser(authUser) {
   const email = profile.email || authUser.email || ""
   const fallbackName = email.split("@")[0] || "User"
   if (role === "customer") {
-    const { data: cust } = await supabase
+    const orgId = await ensureOrgId()
+    let { data: cust } = await supabase
       .from("customers")
       .select("*")
       .eq("profile_id", authUser.id)
-      .eq("organization_id", activeOrgId)
+      .eq("organization_id", orgId)
       .maybeSingle()
+    if (!cust) {
+      const { error: ensureErr } = await supabase.rpc("ensure_jacoh_customer_profile")
+      if (ensureErr) console.warn("[db] ensure_jacoh_customer_profile:", ensureErr.message)
+      const { data: createdCust } = await supabase
+        .from("customers")
+        .select("*")
+        .eq("profile_id", authUser.id)
+        .eq("organization_id", orgId)
+        .maybeSingle()
+      cust = createdCust || null
+    }
+    if (!cust?.id) throw new Error("Customer profile not found.")
     const firstName =
-      cust?.first_name || profile.full_name?.split(" ")[0] || fallbackName
+      cust.first_name || profile.full_name?.split(" ")[0] || fallbackName
     const lastName =
-      cust?.last_name ||
+      cust.last_name ||
       profile.full_name?.split(" ").slice(1).join(" ") ||
       ""
     const name = `${firstName} ${lastName}`.trim() || fallbackName
     return {
-      id: cust?.id || authUser.id,
+      id: cust.id,
       authUserId: authUser.id,
-      organizationId: activeOrgId,
+      organizationId: orgId,
       role: "customer",
       email,
       name,
@@ -390,8 +415,9 @@ export async function restoreSession() {
   const { data, error } = await supabase.auth.getSession()
   if (error || !data?.session?.user) return null
   try {
+    const orgId = await ensureOrgId()
     const appUser = await buildAppUser(data.session.user)
-    await loadOrderData(activeOrgId)
+    await loadOrderData(orgId)
     return appUser
   } catch {
     return null
@@ -408,12 +434,9 @@ export async function login(email, password) {
     password,
   })
   if (error) throw new Error(error.message || "Incorrect email or password.")
+  const orgId = await ensureOrgId()
   const appUser = await buildAppUser(data.user)
-  if (appUser?.role === "customer") {
-    const { error: ensureErr } = await supabase.rpc("ensure_jacoh_customer_profile")
-    if (ensureErr) console.warn("[db] ensure_jacoh_customer_profile:", ensureErr.message)
-  }
-  await loadOrderData(activeOrgId)
+  await loadOrderData(orgId)
   return appUser
 }
 
@@ -1382,11 +1405,70 @@ export async function saveInquiry(payload) {
   if (error) throw new Error(error.message)
   return data
 }
-export async function saveCart() {
-  return null
+let cartSaveQueue = Promise.resolve()
+
+export function saveCart(cartItems = [], customerId) {
+  if (!customerId) return Promise.resolve(null)
+  const runSave = async () => {
+    const orgId = await ensureOrgId()
+    if (!orgId) return null
+    const merged = new Map()
+    for (const item of cartItems || []) {
+      const qty = Number(item?.qty || 0)
+      if (!item?.variantId || qty <= 0) continue
+      merged.set(item.variantId, (merged.get(item.variantId) || 0) + qty)
+    }
+    const rows = Array.from(merged.entries()).map(([variant_id, qty]) => ({
+      organization_id: orgId,
+      customer_id: customerId,
+      variant_id,
+      qty,
+    }))
+    if (rows.length > 0) {
+      const { error: upErr } = await supabase
+        .from("cart_items")
+        .upsert(rows, { onConflict: "customer_id,variant_id" })
+      if (upErr) throw new Error(upErr.message)
+      const keepIds = rows.map((r) => r.variant_id)
+      const { error: delErr } = await supabase
+        .from("cart_items")
+        .delete()
+        .eq("customer_id", customerId)
+        .eq("organization_id", orgId)
+        .not("variant_id", "in", `(${keepIds.join(",")})`)
+      if (delErr) throw new Error(delErr.message)
+    } else {
+      const { error: delErr } = await supabase
+        .from("cart_items")
+        .delete()
+        .eq("customer_id", customerId)
+        .eq("organization_id", orgId)
+      if (delErr) throw new Error(delErr.message)
+    }
+    return true
+  }
+  const next = cartSaveQueue.then(runSave, runSave)
+  cartSaveQueue = next.catch(() => {})
+  return next
 }
-export async function getCart() {
-  return []
+export async function getCart(customerId) {
+  if (!customerId) return []
+  const orgId = await ensureOrgId()
+  if (!orgId) return []
+  const { data, error } = await supabase
+    .from("cart_items")
+    .select("variant_id, qty")
+    .eq("customer_id", customerId)
+    .eq("organization_id", orgId)
+  if (error) {
+    console.error("[db] getCart failed:", error)
+    return []
+  }
+  return (data || []).map((r) => ({
+    variantId: r.variant_id,
+    qty: r.qty,
+    selected: true,
+  }))
 }
 
 export async function getSalesAnalyticsSummary(filters = {}) {

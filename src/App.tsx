@@ -1021,12 +1021,24 @@ let refreshCount = 0
         )
       : [...cart, { variantId, qty, selected: true }]
     setCart(next)
-    await db.saveCart(next, user.id)
-    notify("Added to bag.")
+    try {
+      await db.saveCart(next, user.id)
+      notify("Added to bag.")
+    } catch (err) {
+      console.error("[Cart] addCart failed:", err)
+      notify(err?.message || "Could not update bag.")
+      setCart(await db.getCart(user.id))
+    }
   }
   const setCartSaved = async (next) => {
     setCart(next)
-    await db.saveCart(next, user.id)
+    try {
+      await db.saveCart(next, user.id)
+    } catch (err) {
+      console.error("[Cart] setCartSaved failed:", err)
+      notify(err?.message || "Could not update bag.")
+      setCart(await db.getCart(user.id))
+    }
   }
   window.__jacohContext = {
     data,
