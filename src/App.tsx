@@ -714,6 +714,26 @@ function FootwearSizeGuide({
     document.body,
   )
 }
+function useSessionState(key, initialValue) {
+  const [state, setState] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(key)
+      if (saved !== null) return JSON.parse(saved)
+    } catch {}
+    return typeof initialValue === "function" ? initialValue() : initialValue
+  })
+  const setSessionState = (val) => {
+    setState((prev) => {
+      const next = typeof val === "function" ? val(prev) : val
+      try {
+        sessionStorage.setItem(key, JSON.stringify(next))
+      } catch {}
+      return next
+    })
+  }
+  return [state, setSessionState]
+}
+
 function useApp() {
   return window.__jacohContext
 }
@@ -992,6 +1012,11 @@ let refreshCount = 0
   }
   const confirmLogout = async () => {
     await db.logout()
+    try {
+      for (const k of Object.keys(sessionStorage)) {
+        if (k.startsWith("jacoh-")) sessionStorage.removeItem(k)
+      }
+    } catch {}
     setUser(null)
     setCart([])
     navigate("/login")
@@ -3919,17 +3944,18 @@ function ProductForm({ product, onClose, standalone = false }) {
 function StaffProducts() {
   const { data, user, run, navigate } = useApp()
   const location = useLocation()
-  const [search, setSearch] = useState(
+  const [search, setSearch] = useSessionState(
+    "jacoh-prod-search",
     () => new URLSearchParams(location.search).get("search") || "",
   )
-  const [filters, setFilters] = useState({
+  const [filters, setFilters] = useSessionState("jacoh-prod-filters", {
     brand: "",
     category: "",
     gender: "",
     status: "",
   })
-  const [sort, setSort] = useState("Newest")
-  const [page, setPage] = useState(1)
+  const [sort, setSort] = useSessionState("jacoh-prod-sort", "Newest")
+  const [page, setPage] = useSessionState("jacoh-prod-page", 1)
   const set = (k, v) => {
     setFilters((f) => ({ ...f, [k]: v }))
     setPage(1)
@@ -4147,10 +4173,10 @@ function StaffProducts() {
 function Customers() {
   const { data, user, run } = useApp()
   const location = useLocation()
-  const [search, setSearch] = useState("")
-  const [status, setStatus] = useState("")
-  const [type, setType] = useState("")
-  const [page, setPage] = useState(1)
+  const [search, setSearch] = useSessionState("jacoh-cust-search", "")
+  const [status, setStatus] = useSessionState("jacoh-cust-status", "")
+  const [type, setType] = useSessionState("jacoh-cust-type", "")
+  const [page, setPage] = useSessionState("jacoh-cust-page", 1)
   const [detail, setDetail] = useState(null)
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState({
@@ -5527,13 +5553,14 @@ function Sales() {
   const { data } = useApp()
   const location = useLocation()
   const isOrders = location.pathname.includes("/orders")
+  const pfx = isOrders ? "jacoh-orders" : "jacoh-sales"
   const params = new URLSearchParams(location.search)
-  const [search, setSearch] = useState(() => params.get("search") || "")
-  const [status, setStatus] = useState(() => params.get("status") || "")
-  const [courier, setCourier] = useState("")
-  const [payment, setPayment] = useState("")
-  const [from, setFrom] = useState("")
-  const [page, setPage] = useState(1)
+  const [search, setSearch] = useSessionState(`${pfx}-search`, () => params.get("search") || "")
+  const [status, setStatus] = useSessionState(`${pfx}-status`, () => params.get("status") || "")
+  const [courier, setCourier] = useSessionState(`${pfx}-courier`, "")
+  const [payment, setPayment] = useSessionState(`${pfx}-payment`, "")
+  const [from, setFrom] = useSessionState(`${pfx}-from`, "")
+  const [page, setPage] = useSessionState(`${pfx}-page`, 1)
   const [detail, setDetail] = useState(null)
   const [create, setCreate] = useState(
     () => !isOrders && params.get("new") === "1",
@@ -5741,9 +5768,9 @@ function Inventory() {
   const location = useLocation()
   const searchParams = new URLSearchParams(location.search)
   const initialTab = searchParams.get("tab") === "orders" && user.role === "owner" ? "Stock orders" : "Inventory list"
-  const [tab, setTab] = useState(initialTab)
+  const [tab, setTab] = useSessionState("jacoh-inv-tab", initialTab)
   const [restockVariantId, setRestockVariantId] = useState(() => searchParams.get("restock") || "")
-  const [filters, setFilters] = useState({
+  const [filters, setFilters] = useSessionState("jacoh-inv-filters", {
     search: "",
     brand: "",
     category: "",
@@ -7182,17 +7209,17 @@ function exportCSV(rows, name) {
 }
 function Reports() {
   const { data, user } = useApp()
-  const [granularity, setGranularity] = useState("monthly")
-  const [drillYear, setDrillYear] = useState(null)
-  const [drillQuarter, setDrillQuarter] = useState(null)
-  const [channel, setChannel] = useState("")
-  const [paymentMethod, setPaymentMethod] = useState("")
-  const [categoryId, setCategoryId] = useState("")
-  const [brandId, setBrandId] = useState("")
-  const [statusFilter, setStatusFilter] = useState("")
-  const [rowDim, setRowDim] = useState("period")
-  const [colDim, setColDim] = useState("channel")
-  const [metric, setMetric] = useState("net")
+  const [granularity, setGranularity] = useSessionState("jacoh-rep-granularity", "monthly")
+  const [drillYear, setDrillYear] = useSessionState("jacoh-rep-drillYear", null)
+  const [drillQuarter, setDrillQuarter] = useSessionState("jacoh-rep-drillQuarter", null)
+  const [channel, setChannel] = useSessionState("jacoh-rep-channel", "")
+  const [paymentMethod, setPaymentMethod] = useSessionState("jacoh-rep-paymentMethod", "")
+  const [categoryId, setCategoryId] = useSessionState("jacoh-rep-categoryId", "")
+  const [brandId, setBrandId] = useSessionState("jacoh-rep-brandId", "")
+  const [statusFilter, setStatusFilter] = useSessionState("jacoh-rep-statusFilter", "")
+  const [rowDim, setRowDim] = useSessionState("jacoh-rep-rowDim", "period")
+  const [colDim, setColDim] = useSessionState("jacoh-rep-colDim", "channel")
+  const [metric, setMetric] = useSessionState("jacoh-rep-metric", "net")
   const [page, setPage] = useState(1)
   const [liveRefunds, setLiveRefunds] = useState(data.refunds || [])
 
@@ -8098,7 +8125,7 @@ function UsersPage() {
 }
 function Feedback() {
   const { data, user, run } = useApp()
-  const [tab, setTab] = useState("Inquiries")
+  const [tab, setTab] = useSessionState("jacoh-feedback-tab", "Inquiries")
   const [selected, setSelected] = useState(null)
   const [lotsVariant, setLotsVariant] = useState(null)
   const [lotsRows, setLotsRows] = useState([])
@@ -8251,10 +8278,10 @@ function Feedback() {
 }
 function Activity() {
   const { data } = useApp()
-  const [search, setSearch] = useState("")
-  const [module, setModule] = useState("")
-  const [type, setType] = useState("All")
-  const [page, setPage] = useState(1)
+  const [search, setSearch] = useSessionState("jacoh-act-search", "")
+  const [module, setModule] = useSessionState("jacoh-act-module", "")
+  const [type, setType] = useSessionState("jacoh-act-type", "All")
+  const [page, setPage] = useSessionState("jacoh-act-page", 1)
   let rows = data.activityLogs
     .filter(
       (l) =>
@@ -9489,9 +9516,9 @@ function Catalog() {
   const location = useLocation()
   const navigate = useNavigate()
   const params = new URLSearchParams(location.search)
-  const [visible, setVisible] = useState(12)
+  const [visible, setVisible] = useSessionState(`jacoh-cat-visible-${location.pathname}${location.search}`, 12)
   const [filtersOpen, setFiltersOpen] = useState(false)
-  const [kidsSizeGroup, setKidsSizeGroup] = useState("Infant")
+  const [kidsSizeGroup, setKidsSizeGroup] = useSessionState(`jacoh-cat-kids-${location.pathname}${location.search}`, "Infant")
   const [priceOpen, setPriceOpen] = useState(false)
   const [priceDraft, setPriceDraft] = useState(
     () => +(params.get("max") || 20000),
@@ -9920,8 +9947,8 @@ function ProductDetail() {
   const { data, user, addCart, navigate, notify, requestAuth } = useApp()
   const p = data.products.find((p) => p.id === id && p.status === "active")
   const [imageIndex, setImageIndex] = useState(0)
-  const [size, setSize] = useState("")
-  const [color, setColor] = useState("")
+  const [size, setSize] = useSessionState(`jacoh-pdp-${id}-size`, "")
+  const [color, setColor] = useSessionState(`jacoh-pdp-${id}-color`, "")
   const [qty, setQty] = useState(1)
   const [accordion, setAccordion] = useState("Description")
   const [sizeGuide, setSizeGuide] = useState(false)
@@ -9945,8 +9972,7 @@ function ProductDetail() {
         (s) => s.toLowerCase() === paramColor.toLowerCase(),
       ) || ""
     setImageIndex(0)
-    setSize("")
-    setColor(matchedColor)
+    if (matchedColor) setColor(matchedColor)
     setQty(1)
   }, [id, location.search])
   useEffect(() => {
