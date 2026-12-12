@@ -245,7 +245,7 @@ function Logo({ small = false }) {
     >
       <LogoMark small={small} />
       {!small && (
-        <div>
+        <div className="logo-text">
           <div className="logo-type">JACOH</div>
           <div
             style={{
