@@ -812,7 +812,7 @@ function CatalogSkeleton() {
 function AppInner() {
   const [data, setData] = useState(() => readCatalogCache())
   const [user, setUser] = useState(null)
-  const [authLoading, setAuthLoading] = useState(() => !readCatalogCache())
+  const [authLoading, setAuthLoading] = useState(true)
   const [toast, setToast] = useState("")
   const [loadError, setLoadError] = useState("")
   const [logoutConfirm, setLogoutConfirm] = useState(false)
@@ -1055,7 +1055,53 @@ let refreshCount = 0
         </button>
       </div>
     )
-  if (authLoading || !data) return <CatalogSkeleton />
+  if (authLoading || !data)
+    return (
+      <div
+        style={{
+          minHeight: "100vh",
+          background: "#0A0A0B",
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 20,
+        }}
+      >
+        <img
+          src="/jacoh-step-logo.png"
+          alt="JACOH STEP"
+          style={{
+            width: 84,
+            height: 84,
+            objectFit: "contain",
+            animation: "jacohPulse 1.6s ease-in-out infinite",
+          }}
+        />
+        <div
+          style={{
+            width: 140,
+            height: 3,
+            background: "#2A2A2F",
+            borderRadius: 999,
+            overflow: "hidden",
+          }}
+        >
+          <div
+            style={{
+              width: "45%",
+              height: "100%",
+              background: "#641B33",
+              borderRadius: 999,
+              animation: "jacohLoadBar 1.2s ease-in-out infinite",
+            }}
+          />
+        </div>
+        <span className="muted" style={{ fontSize: 12 }}>
+          Loading...
+        </span>
+      </div>
+    )
   return (
     <>
       <ErrorBoundary>
