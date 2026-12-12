@@ -734,6 +734,14 @@ function useSessionState(key, initialValue) {
   return [state, setSessionState]
 }
 
+function clearDraft(prefix) {
+  try {
+    for (const k of Object.keys(sessionStorage)) {
+      if (k.startsWith(prefix)) sessionStorage.removeItem(k)
+    }
+  } catch {}
+}
+
 function useApp() {
   return window.__jacohContext
 }
@@ -3177,9 +3185,9 @@ function DashboardBreakdowns({ items, data }) {
 function Organization() {
   const { data, user, run } = useApp()
   const org = data.organization[0]
-  const [tab, setTab] = useState("Store Profile")
-  const [edit, setEdit] = useState(false)
-  const [form, setForm] = useState(org)
+  const [tab, setTab] = useSessionState("jacoh-org-tab", "Store Profile")
+  const [edit, setEdit] = useSessionState("jacoh-org-edit", false)
+  const [form, setForm] = useSessionState("jacoh-draft-settings", org)
   const set = (key, value) =>
     setForm((current) => ({ ...current, [key]: value }))
   const setting = (key, value) =>
@@ -3191,6 +3199,7 @@ function Organization() {
     event.preventDefault()
     await run(() => db.saveOrganization(form, user), "Store settings updated.")
     await db.log(user, `Updated ${tab}`, "Store Settings")
+    clearDraft("jacoh-draft-settings")
     setEdit(false)
   }
   return (
@@ -3451,7 +3460,7 @@ function ProductEditorPage({ id }) {
 }
 function ProductForm({ product, onClose, standalone = false }) {
   const { data, user, run, notify } = useApp()
-  const [form, setForm] = useState(() =>
+  const [form, setForm] = useSessionState(`jacoh-draft-product-${product?.id || "new"}`, () =>
     product
       ? {
           ...product,
@@ -4178,8 +4187,8 @@ function Customers() {
   const [type, setType] = useSessionState("jacoh-cust-type", "")
   const [page, setPage] = useSessionState("jacoh-cust-page", 1)
   const [detail, setDetail] = useState(null)
-  const [editing, setEditing] = useState(false)
-  const [form, setForm] = useState({
+  const [editing, setEditing] = useSessionState("jacoh-cust-editing", false)
+  const [form, setForm] = useSessionState(`jacoh-draft-cust-${detail?.id || "new"}`, {
     firstName: "",
     lastName: "",
     phone: "",
@@ -4395,7 +4404,7 @@ function Customers() {
 }
 function SaleForm({ close, onSaved }) {
   const { data, user, run, notify } = useApp()
-  const [form, setForm] = useState({
+  const [form, setForm] = useSessionState("jacoh-draft-walkin-form", {
     customerId: "",
     walkInName: "",
     discount: 0,
@@ -4403,8 +4412,8 @@ function SaleForm({ close, onSaved }) {
     notes: "",
     channel: "walk-in-sale",
   })
-  const [lines, setLines] = useState([{ variantId: "", qty: 1 }])
-  const [productId, setProductId] = useState({})
+  const [lines, setLines] = useSessionState("jacoh-draft-walkin-lines", [{ variantId: "", qty: 1 }])
+  const [productId, setProductId] = useSessionState("jacoh-draft-walkin-prod", {})
   const settings = data.organization[0].settings
   const subtotal = lines.reduce((total, line) => {
     const variant = data.productVariants.find(
@@ -5783,14 +5792,14 @@ function Inventory() {
   const [selected, setSelected] = useState(null)
   const [lotsVariant, setLotsVariant] = useState(null)
   const [lotsRows, setLotsRows] = useState([])
-  const [adjust, setAdjust] = useState({
+  const [adjust, setAdjust] = useSessionState("jacoh-draft-adjust", {
     qty: 1,
     note: "",
     supplierId: "s0",
     courier: "J&T Express",
     deliveryStatus: "Received",
   })
-  const [create, setCreate] = useState(() => Boolean(searchParams.get("restock") && user.role === "owner"))
+  const [create, setCreate] = useSessionState("jacoh-inv-create", () => Boolean(searchParams.get("restock") && user.role === "owner"))
   useEffect(() => {
     const params = new URLSearchParams(location.search)
     const restockId = params.get("restock")
@@ -6508,7 +6517,7 @@ function StockOrdersPanel({ onSelect }) {
 }
 function StockOrderForm({ close, initialVariantId = "" }) {
   const { data, user, run, notify } = useApp()
-  const [form, setForm] = useState(() => {
+  const [form, setForm] = useSessionState(`jacoh-draft-stock-order-${initialVariantId || "new"}`, () => {
     const threshold = data.organization[0]?.settings?.lowStockThreshold ?? 5
     const v = initialVariantId
       ? data.productVariants.find((item) => item.id === initialVariantId)
@@ -7906,8 +7915,8 @@ function Reports() {
 }
 function UsersPage() {
   const { data, user, run, notify, navigate } = useApp()
-  const [editing, setEditing] = useState(null)
-  const [form, setForm] = useState({ name: "", email: "", phone: "" })
+  const [editing, setEditing] = useSessionState("jacoh-user-editing", null)
+  const [form, setForm] = useSessionState(`jacoh-draft-user-${editing?.id || "new"}`, { name: "", email: "", phone: "" })
   const save = async (e) => {
     e.preventDefault()
     if (!form.name.trim()) return notify("Full name is required.")
@@ -8385,10 +8394,11 @@ function MyInquiries() {
   const location = useLocation()
   const params = new URLSearchParams(location.search)
   const productId = params.get("productId") || ""
-  const [showForm, setShowForm] = useState(
+  const [showForm, setShowForm] = useSessionState(
+    "jacoh-draft-inquiry-open",
     params.get("ask") === "1" || !!productId,
   )
-  const [form, setForm] = useState({
+  const [form, setForm] = useSessionState("jacoh-draft-inquiry", {
     subject: productId ? "Product question" : "Sizing help",
     orderId: "",
     productId,
@@ -10968,17 +10978,17 @@ function Cart() {
 }
 function Checkout() {
   const { data, user, cart, setCartSaved, run, navigate, notify } = useApp()
-  const [address, setAddress] = useState({
+  const [address, setAddress] = useSessionState("jacoh-draft-checkout-addr", () => ({
     address: user.address || "",
     city: user.city || "City of Bacolod",
     province: user.province || "Negros Occidental",
     contactNumber: (user.phone || "").replace(/^\+63/, "").replace(/^0+/, ""),
-  })
+  }))
   const [addrErrors, setAddrErrors] = useState({})
   const [edit, setEdit] = useState(true)
   const settings = data.organization[0].settings
-  const [courier, setCourier] = useState(settings.couriers[0].name)
-  const [payment, setPayment] = useState(
+  const [courier, setCourier] = useSessionState("jacoh-draft-checkout-courier", settings.couriers[0].name)
+  const [payment, setPayment] = useSessionState("jacoh-draft-checkout-pay",
     settings.paymentMethods.includes("Cash on Delivery")
       ? "Cash on Delivery"
       : settings.paymentMethods.filter((x) => x !== "Cash")[0],
