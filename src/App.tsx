@@ -816,6 +816,9 @@ function AppInner() {
   const [loadError, setLoadError] = useState("")
   const [logoutConfirm, setLogoutConfirm] = useState(false)
   const [cart, setCart] = useState([])
+  const [variantStockStatus, setVariantStockStatus] = useState([])
+  const [adminStockAlerts, setAdminStockAlerts] = useState([])
+  const [stockAlertError, setStockAlertError] = useState("")
   const navigate = useNavigate()
   const location = useLocation()
 let refreshCount = 0
@@ -856,6 +859,27 @@ let refreshCount = 0
         img.src = src
       })
       const resolvedUser = await sessionPromise
+      if (resolvedUser && (resolvedUser.role === "owner" || resolvedUser.role === "staff")) {
+        setStockAlertError("")
+        const [vStatus, sAlerts] = await Promise.all([
+          db.fetchVariantStockStatus(resolvedUser.organizationId).catch((err) => {
+            console.error("[App] fetchVariantStockStatus failed:", err)
+            setStockAlertError("Could not load stock status.")
+            return []
+          }),
+          db.fetchAdminStockAlerts(resolvedUser.organizationId).catch((err) => {
+            console.error("[App] fetchAdminStockAlerts failed:", err)
+            setStockAlertError("Could not load stock alerts.")
+            return []
+          }),
+        ])
+        setVariantStockStatus(vStatus)
+        setAdminStockAlerts(sAlerts)
+      } else {
+        setVariantStockStatus([])
+        setAdminStockAlerts([])
+        setStockAlertError("")
+      }
       setCart(
         await db.getCart(
           resolvedUser?.role === "customer" ? resolvedUser.id : customerId,
@@ -1016,6 +1040,10 @@ let refreshCount = 0
     logout,
     navigate,
     requestAuth,
+    variantStockStatus,
+    adminStockAlerts,
+    setAdminStockAlerts,
+    stockAlertError,
   }
   if (loadError)
     return (
@@ -1978,21 +2006,23 @@ function SupplierOrderUpdate() {
   )
 }
 function StaffShell({ productEditor = "" }) {
-  const { user, data, logout, navigate } = useApp()
+  const { user, data, logout, navigate, notify, variantStockStatus, adminStockAlerts, setAdminStockAlerts, stockAlertError } = useApp()
   const location = useLocation()
   const { section: routeSection, id } = useParams()
   const section = routeSection || location.pathname.split("/")[2]
   const [open, setOpen] = useState(false)
   const [notifications, setNotifications] = useState(false)
   const [search, setSearch] = useState("")
+  const unreadAlerts = (adminStockAlerts || []).filter(
+    (a) => !(a.read_by || []).includes(user.id),
+  )
   const [unread, setUnread] = useState(
     () => localStorage.getItem(`jacoh-notifications-read-${user.id}`) !== "1",
   )
+  const hasUnread = unread || unreadAlerts.length > 0
   const counts = {
-    inventory: data.productVariants.filter(
-      (v) =>
-        v.stockQty >= 1 &&
-        v.stockQty <= (data.organization[0]?.settings?.lowStockThreshold ?? 5),
+    inventory: (variantStockStatus || []).filter(
+      (v) => v.stock_state === "Low stock" || v.stock_state === "Out of stock",
     ).length,
     sales: data.transactions.filter((t) => t.channel === "walk-in-sale").length,
     orders: data.transactions.filter((t) => t.channel === "online-order")
@@ -2205,7 +2235,7 @@ function StaffShell({ productEditor = "" }) {
                 aria-label="Notifications"
               >
                 <Bell size={17} />
-                {unread && <span className="notification-dot" />}
+                {hasUnread && <span className="notification-dot" />}
               </button>
               {notifications && (
                 <div
@@ -2214,25 +2244,72 @@ function StaffShell({ productEditor = "" }) {
                     position: "absolute",
                     right: 0,
                     top: 45,
-                    width: 290,
+                    width: 310,
+                    maxHeight: 380,
+                    overflowY: "auto",
                     padding: 17,
                     zIndex: 25,
                   }}
                 >
+                  {stockAlertError && (
+                    <div style={{ fontSize: 12, color: "var(--danger, #f87171)", padding: "6px 0", borderBottom: "1px solid var(--border)" }}>
+                      {stockAlertError}
+                    </div>
+                  )}
+                  {(adminStockAlerts || []).map((a) => {
+                    const variant = data.productVariants.find((v) => v.id === a.variant_id)
+                    const vStatus = (variantStockStatus || []).find((v) => v.variant_id === a.variant_id)
+                    const skuLabel = variant?.sku || vStatus?.sku || "—"
+                    const product = data.products.find((p) => p.id === variant?.productId)
+                    const isUnread = !(a.read_by || []).includes(user.id)
+                    return (
+                      <button
+                        key={a.id}
+                        type="button"
+                        className="row between"
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "8px 6px",
+                          borderBottom: "1px solid var(--border)",
+                          background: isUnread ? "rgba(255,255,255,0.04)" : "transparent",
+                          cursor: "pointer",
+                        }}
+                        onClick={async () => {
+                          if (isUnread) {
+                            try {
+                              await db.markStockAlertRead(a.id)
+                              setAdminStockAlerts((prev) =>
+                                prev.map((item) =>
+                                  item.id === a.id
+                                    ? { ...item, read_by: [...(item.read_by || []), user.id] }
+                                    : item,
+                                ),
+                              )
+                            } catch (err) {
+                              console.error("[Bell] markStockAlertRead failed:", err)
+                              notify("Could not mark alert as read.")
+                            }
+                          }
+                          setNotifications(false)
+                          navigate("/staff/inventory")
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12, fontWeight: isUnread ? 700 : 500 }}>
+                            {a.state} · {product?.name || skuLabel}
+                          </div>
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            {variant ? `EU ${variant.size} · ${variant.color}` : skuLabel}
+                          </div>
+                        </div>
+                        <span className={`badge ${a.state === "Out of stock" ? "danger" : "warn"}`}>
+                          {a.on_hand}
+                        </span>
+                      </button>
+                    )
+                  })}
                   {[
-                    ...data.productVariants
-                      .filter(
-                        (v) =>
-                          v.stockQty >= 1 &&
-                          v.stockQty <=
-                            (data.organization[0]?.settings?.lowStockThreshold ?? 5),
-                      )
-                      .slice(0, 2)
-                      .map((v) => [
-                        `Low stock · ${data.products.find((p) => p.id === v.productId)?.name}`,
-                        v.stockQty,
-                        "inventory",
-                      ]),
                     ...data.transactions
                       .filter(
                         (t) =>
@@ -2399,8 +2476,7 @@ function Pager({ page, setPage, total, limit = 10 }) {
   )
 }
 function StaffOpsDashboard() {
-  const { data, navigate } = useApp()
-  const threshold = data.organization[0].settings.lowStockThreshold
+  const { data, navigate, variantStockStatus } = useApp()
   const cards = [
     [
       "New orders",
@@ -2430,10 +2506,9 @@ function StaffOpsDashboard() {
     ],
     [
       "Low-stock alerts",
-      data.productVariants.filter(
-        (variant) => variant.stockQty >= 1 && variant.stockQty <= threshold,
-      )
-        .length,
+      (variantStockStatus || []).filter(
+        (v) => v.stock_state === "Low stock" || v.stock_state === "Out of stock",
+      ).length,
       "inventory?low=1",
       AlertTriangle,
     ],
@@ -2826,8 +2901,8 @@ function StaffDashboard() {
   )
 }
 function AdminAttention({ data, user, navigate }) {
+  const { variantStockStatus } = useApp()
   const today = new Date().toISOString().slice(0, 10)
-  const threshold = data.organization[0].settings.lowStockThreshold
   const pending = data.transactions.filter(
     (t) => t.channel === "online-order" && t.status === "Pending",
   )
@@ -2837,8 +2912,8 @@ function AdminAttention({ data, user, navigate }) {
   const ownSales = data.transactions.filter(
     (t) => t.staffId === user.id && t.date.slice(0, 10) === today,
   )
-  const low = data.productVariants.filter(
-    (v) => v.stockQty >= 1 && v.stockQty <= threshold,
+  const low = (variantStockStatus || []).filter(
+    (v) => v.stock_state === "Low stock" || v.stock_state === "Out of stock",
   )
   const openInquiries = data.inquiries.filter((q) => q.status === "Open")
   const metrics = [
@@ -2923,31 +2998,32 @@ function AdminAttention({ data, user, navigate }) {
               View inventory
             </Link>
           </div>
-          {low.slice(0, 6).map((v) => {
-            const p = data.products.find((item) => item.id === v.productId)
+          {low.slice(0, 6).map((vs) => {
+            const v = data.productVariants.find((item) => item.id === vs.variant_id)
+            const p = data.products.find((item) => item.id === vs.product_id)
             const brandSuppliers = (data.suppliers || []).filter((s) =>
               (s.brandIds || []).includes(p?.brandId),
             )
             const sup = brandSuppliers[0]
             return (
-              <div className="task-row" key={v.id}>
+              <div className="task-row" key={vs.variant_id}>
                 <span>
                   <strong>
-                    {p?.name} · EU {v.size} · {v.color}
+                    {p?.name} · EU {v?.size ?? vs.size} · {v?.color ?? vs.color}
                   </strong>
                   <small className="muted">
-                    {v.sku} · {v.stockQty} in stock
+                    {vs.sku} · {vs.on_hand} in stock
                     {sup ? ` · ${sup.name}${sup.phone ? ` (${sup.phone})` : sup.email ? ` (${sup.email})` : ""}` : ""}
                   </small>
                 </span>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <span className={`badge ${v.stockQty === 0 ? "danger" : "warn"}`}>
-                    {v.stockQty === 0 ? "OUT OF STOCK" : "LOW STOCK"}
+                  <span className={`badge ${vs.stock_state === "Out of stock" ? "danger" : "warn"}`}>
+                    {vs.stock_state === "Out of stock" ? "Out of stock" : "Low stock"}
                   </span>
                   {user.role === "owner" && (
                     <button
                       className="btn small primary"
-                      onClick={() => navigate(`/admin/inventory?receive=${v.id}`)}
+                      onClick={() => navigate(`/staff/inventory?tab=orders&restock=${vs.variant_id}`)}
                     >
                       Restock Now
                     </button>
@@ -5602,9 +5678,12 @@ function Sales() {
   )
 }
 function Inventory() {
-  const { data, user, run } = useApp()
+  const { data, user, run, navigate, variantStockStatus } = useApp()
   const location = useLocation()
-  const [tab, setTab] = useState("Inventory list")
+  const searchParams = new URLSearchParams(location.search)
+  const initialTab = searchParams.get("tab") === "orders" && user.role === "owner" ? "Stock orders" : "Inventory list"
+  const [tab, setTab] = useState(initialTab)
+  const [restockVariantId, setRestockVariantId] = useState(() => searchParams.get("restock") || "")
   const [filters, setFilters] = useState({
     search: "",
     brand: "",
@@ -5613,6 +5692,7 @@ function Inventory() {
     size: "",
     color: "",
     supplier: "",
+    state: "",
   })
   const [selected, setSelected] = useState(null)
   const [lotsVariant, setLotsVariant] = useState(null)
@@ -5624,8 +5704,36 @@ function Inventory() {
     courier: "J&T Express",
     deliveryStatus: "Received",
   })
-  const [create, setCreate] = useState(false)
+  const [create, setCreate] = useState(() => Boolean(searchParams.get("restock") && user.role === "owner"))
+  useEffect(() => {
+    const params = new URLSearchParams(location.search)
+    const restockId = params.get("restock")
+    if (params.get("tab") === "orders" && user.role === "owner") {
+      setTab("Stock orders")
+    }
+    if (restockId && user.role === "owner") {
+      setRestockVariantId(restockId)
+      setCreate(true)
+      navigate("/staff/inventory?tab=orders", { replace: true })
+    }
+  }, [location.search, user.role, navigate])
   const threshold = data.organization[0].settings.lowStockThreshold
+  const stockStatusByVariant = new Map(
+    (variantStockStatus || []).map((row) => [row.variant_id, row]),
+  )
+  const globalLowCount = (variantStockStatus || []).filter(
+    (r) => r.stock_state === "Low stock",
+  ).length
+  const globalOutCount = (variantStockStatus || []).filter(
+    (r) => r.stock_state === "Out of stock",
+  ).length
+  const stockStateFor = (variant) =>
+    stockStatusByVariant.get(variant.id)?.stock_state ||
+    (variant.stockQty === 0
+      ? "Out of stock"
+      : variant.stockQty <= threshold
+        ? "Low stock"
+        : "In stock")
   const availableSizes =
     filters.gender === "Male"
       ? EU_SIZES.Men
@@ -5663,8 +5771,10 @@ function Inventory() {
       (!filters.size || variant.size === +filters.size) &&
       (!filters.color || variant.color === filters.color) &&
       (!filters.supplier || supply.supplier?.id === filters.supplier) &&
+      (!filters.state || stockStateFor(variant) === filters.state) &&
       (!new URLSearchParams(location.search).get("low") ||
-        variant.stockQty >= 1 && variant.stockQty <= threshold)
+        stockStateFor(variant) === "Low stock" ||
+        stockStateFor(variant) === "Out of stock")
     )
   })
   const set = (key, value) =>
@@ -5703,7 +5813,7 @@ function Inventory() {
             ONE POOL. <span className="maroon">TOTAL CONTROL.</span>
           </>
         }
-        description={`${rows.filter((variant) => variant.stockQty >= 1 && variant.stockQty <= threshold).length} low-stock · ${rows.filter((variant) => variant.stockQty === 0).length} out-of-stock · Alert threshold: ${threshold}`}
+        description={`${globalLowCount} low-stock · ${globalOutCount} out-of-stock · Alert threshold: ${threshold}`}
         action={
           tab === "Stock orders" && user.role === "owner" ? (
             <button className="btn primary" onClick={() => setCreate(true)}>
@@ -5734,6 +5844,15 @@ function Inventory() {
               value={filters.search}
               onChange={(e) => set("search", e.target.value)}
             />
+            <select
+              value={filters.state}
+              onChange={(e) => set("state", e.target.value)}
+            >
+              <option value="">All states</option>
+              <option value="In stock">In stock</option>
+              <option value="Low stock">Low stock</option>
+              <option value="Out of stock">Out of stock</option>
+            </select>
             <select
               value={filters.brand}
               onChange={(e) => set("brand", e.target.value)}
@@ -5835,15 +5954,7 @@ function Inventory() {
                         <span className="stock-quantity">
                           {variant.stockQty}
                         </span>{" "}
-                        <Status
-                          value={
-                            variant.stockQty === 0
-                              ? "Out of stock"
-                              : variant.stockQty <= threshold
-                                ? "Low stock"
-                                : "In stock"
-                          }
-                        />
+                        <Status value={stockStateFor(variant)} />
                       </td>
                       <td>
                         {supply.supplier?.name || blank}
@@ -5907,7 +6018,15 @@ function Inventory() {
       {selected?.poNumber && (
         <StockOrderDetails order={selected} close={() => setSelected(null)} />
       )}{" "}
-      {create && <StockOrderForm close={() => setCreate(false)} />}
+      {create && (
+        <StockOrderForm
+          initialVariantId={restockVariantId}
+          close={() => {
+            setCreate(false)
+            setRestockVariantId("")
+          }}
+        />
+      )}
       {lotsVariant && (
         <Modal wide title="Stock Lots" onClose={() => setLotsVariant(null)}>
           {(() => {
@@ -6301,15 +6420,41 @@ function StockOrdersPanel({ onSelect }) {
     </>
   )
 }
-function StockOrderForm({ close }) {
+function StockOrderForm({ close, initialVariantId = "" }) {
   const { data, user, run, notify } = useApp()
-  const [form, setForm] = useState({
-    supplierId: data.suppliers[0]?.id || "",
-    dateOrdered: new Date().toISOString().slice(0, 10),
-    expectedArrival: "",
-    status: "Ordered",
-    notes: "",
-    lines: [{ productId: "", color: "", unitCost: "", quantities: {} }],
+  const [form, setForm] = useState(() => {
+    const threshold = data.organization[0]?.settings?.lowStockThreshold ?? 5
+    const v = initialVariantId
+      ? data.productVariants.find((item) => item.id === initialVariantId)
+      : null
+    const p = v ? data.products.find((item) => item.id === v.productId) : null
+    const sup = initialVariantId
+      ? (p &&
+          data.suppliers.find((item) =>
+            (item.brandIds || []).includes(p.brandId),
+          )) ||
+        null
+      : data.suppliers[0]
+    const suggestedQty = v
+      ? Math.max(threshold * 2 - (v.stockQty ?? 0), threshold)
+      : 0
+    return {
+      supplierId: sup?.id || "",
+      dateOrdered: new Date().toISOString().slice(0, 10),
+      expectedArrival: "",
+      status: "Ordered",
+      notes: "",
+      lines: v && p
+        ? [
+            {
+              productId: p.id,
+              color: v.color,
+              unitCost: "",
+              quantities: { [v.size]: suggestedQty },
+            },
+          ]
+        : [{ productId: "", color: "", unitCost: "", quantities: {} }],
+    }
   })
   const supplier = data.suppliers.find((item) => item.id === form.supplierId)
   const products = data.products.filter((item) =>
