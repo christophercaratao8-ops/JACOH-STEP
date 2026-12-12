@@ -323,8 +323,28 @@ export async function update() {
 export async function remove() {
   throw Error(STAGE_B_MSG)
 }
-export async function log() {
-  return null
+export async function log(actor, action, moduleName = "", detail = "") {
+  try {
+    if (!action) return null
+    const orgId = actor?.organizationId || (await ensureOrgId())
+    if (!orgId) return null
+    const role = actor?.role || "system"
+    const row = {
+      organization_id: orgId,
+      staff_id: role === "owner" || role === "staff" ? actor?.id || null : null,
+      customer_id: role === "customer" ? actor?.id || null : null,
+      role,
+      action: String(action),
+      detail: detail ? String(detail) : null,
+      module: moduleName ? String(moduleName) : null,
+    }
+    const { error } = await supabase.from("activity_logs").insert(row)
+    if (error) console.warn("[db] log failed:", error.message)
+    return !error
+  } catch (err) {
+    console.warn("[db] log failed:", err)
+    return null
+  }
 }
 
 function mapRole(profileRole) {
@@ -472,7 +492,7 @@ async function loadOrderData(orgId) {
   if (!orgId) return
   const { data: { session } } = await supabase.auth.getSession()
   if (!session?.user) return
-  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows] = await Promise.all([
+  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
       return []
@@ -494,7 +514,30 @@ async function loadOrderData(orgId) {
     fetchAll("stock_orders", orgId).catch(() => []),
     fetchAll("stock_order_items", orgId).catch(() => []),
     fetchAll("stock_received", orgId).catch(() => []),
+    fetchAll("activity_logs", orgId, "date").catch(() => []),
+    fetchAll("staff_members", orgId).catch(() => []),
   ])
+  store.staff = (staffRows || []).map((s) => ({
+    id: s.id,
+    organizationId: s.organization_id,
+    profileId: s.profile_id,
+    name: s.name,
+    role: s.role,
+    email: s.email,
+    phone: s.phone,
+    status: s.status,
+  }))
+  store.activityLogs = (logRows || []).map((l) => ({
+    id: l.id,
+    organizationId: l.organization_id,
+    staffId: l.staff_id,
+    customerId: l.customer_id,
+    role: l.role,
+    action: l.action,
+    detail: l.detail || "",
+    module: l.module || "",
+    date: l.date || l.created_at,
+  }))
   store.suppliers = supRows
   store.inventoryBatches = batchRows
   store.stockOrders = soRows.map((o) => ({
