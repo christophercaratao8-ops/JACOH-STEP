@@ -4911,6 +4911,9 @@ function OrderDetail({ transaction, close }) {
   const [courier, setCourier] = useState(
     transaction.courier || data.organization[0].settings.couriers[0].name,
   )
+  const [trackingNumber, setTrackingNumber] = useState(
+    transaction.trackingNumber || "",
+  )
   const [receipt, setReceipt] = useState(false)
   const [refundOpen, setRefundOpen] = useState(false)
   const [refundAmount, setRefundAmount] = useState(String(transaction.total || ""))
@@ -4954,7 +4957,14 @@ function OrderDetail({ transaction, close }) {
       () =>
         action === "Cancelled"
           ? db.cancelOrder(t.id, reason)
-          : db.changeOrder(t.id, action, user, reason, courier),
+          : action === "Shipped"
+            ? db.advanceOrderStage(
+                t.id,
+                "Shipped",
+                courier,
+                trackingNumber.trim() || null,
+              )
+            : db.changeOrder(t.id, action, user, reason, courier),
       `Order marked ${action}.`,
     )
     if (result !== null) {
@@ -5326,16 +5336,33 @@ function OrderDetail({ transaction, close }) {
                 : `Change order status to ${action}?`}
             </p>
             {action === "Shipped" && (
-              <Field label="Courier">
-                <select
-                  value={courier}
-                  onChange={(e) => setCourier(e.target.value)}
+              <>
+                <Field label="Courier">
+                  <select
+                    value={courier}
+                    onChange={(e) => setCourier(e.target.value)}
+                  >
+                    {data.organization[0].settings.couriers.filter((c) => c.enabled !== false).map((c) => (
+                      <option>{c.name}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field
+                  label="Tracking number"
+                  error={
+                    !/^[A-Za-z0-9-]{6,30}$/.test(trackingNumber.trim())
+                      ? "Tracking number is required to mark an order as Shipped."
+                      : ""
+                  }
                 >
-                  {data.organization[0].settings.couriers.filter((c) => c.enabled !== false).map((c) => (
-                    <option>{c.name}</option>
-                  ))}
-                </select>
-              </Field>
+                  <input
+                    required
+                    value={trackingNumber}
+                    onChange={(e) => setTrackingNumber(e.target.value)}
+                    placeholder="e.g. TRK-TEST-1"
+                  />
+                </Field>
+              </>
             )}
             {action === "Cancelled" && (
               <Field label="Reason (required)">
