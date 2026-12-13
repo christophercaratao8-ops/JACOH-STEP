@@ -1012,3 +1012,35 @@ button:disabled,
   0% { transform: translateX(-100%); }
   100% { transform: translateX(260%); }
 }
+
+.fairy-lights-strip {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  height: 14px;
+  background: linear-gradient(180deg, rgba(20,20,24,0.95) 0%, rgba(11,11,13,0) 100%);
+  position: relative;
+  overflow: hidden;
+}
+.fairy-lights-strip::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.bulb {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  animation: twinkle 2.4s infinite ease-in-out;
+}
+.bulb.gold { background: #f5b864; box-shadow: 0 0 8px 2px rgba(229, 154, 60, 0.75); }
+.bulb.crimson { background: #e11d48; box-shadow: 0 0 8px 2px rgba(225, 29, 72, 0.75); }
+.bulb.warm { background: #fef3c7; box-shadow: 0 0 8px 2px rgba(254, 243, 199, 0.7); }
+@keyframes twinkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}

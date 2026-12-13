@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import LandingPage, { AuthPopup } from "./LandingPage"
 import psgcData from "./data/psgc.json"
 import {
   BrowserRouter,
@@ -734,6 +735,17 @@ function useSessionState(key, initialValue) {
   return [state, setSessionState]
 }
 
+function getActivePromo(org) {
+  const p = org?.settings?.promoSale
+  if (!p?.enabled || !p.startDate || !p.endDate) return null
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date())
+  const minSpend = Number(p.minSpend || 0)
+  const discountAmount = Number(p.discountAmount || 0)
+  if (p.endDate < p.startDate || minSpend < 0 || discountAmount <= 0) return null
+  if (today < p.startDate || today > p.endDate) return null
+  return { ...p, minSpend, discountAmount }
+}
+
 function clearDraft(prefix) {
   try {
     for (const k of Object.keys(sessionStorage)) {
@@ -844,6 +856,7 @@ function AppInner() {
   const [toast, setToast] = useState("")
   const [loadError, setLoadError] = useState("")
   const [logoutConfirm, setLogoutConfirm] = useState(false)
+  const [authPopup, setAuthPopup] = useState(null)
   const [cart, setCart] = useState([])
   const [variantStockStatus, setVariantStockStatus] = useState([])
   const [adminStockAlerts, setAdminStockAlerts] = useState([])
@@ -909,11 +922,32 @@ let refreshCount = 0
         setAdminStockAlerts([])
         setStockAlertError("")
       }
-      setCart(
-        await db.getCart(
-          resolvedUser?.role === "customer" ? resolvedUser.id : customerId,
-        ),
-      )
+      if (resolvedUser?.role === "customer") {
+        const dbItems = await db.getCart(resolvedUser.id)
+        let guestItems = []
+        try {
+          guestItems = JSON.parse(localStorage.getItem("jacoh-guest-cart") || "[]")
+        } catch {}
+        if (guestItems.length > 0) {
+          const merged = [...dbItems]
+          for (const g of guestItems) {
+            const ex = merged.find((m) => m.variantId === g.variantId)
+            if (ex) ex.qty += g.qty || 1
+            else merged.push({ variantId: g.variantId, qty: g.qty || 1, selected: true })
+          }
+          await db.saveCart(merged, resolvedUser.id).catch(() => {})
+          try { localStorage.removeItem("jacoh-guest-cart") } catch {}
+          setCart(merged)
+        } else {
+          setCart(dbItems)
+        }
+      } else {
+        try {
+          setCart(JSON.parse(localStorage.getItem("jacoh-guest-cart") || "[]"))
+        } catch {
+          setCart([])
+        }
+      }
     } catch (err) {
       console.error("Failed to load JACOH STEP data:", err)
       if (!data) {
@@ -993,8 +1027,11 @@ let refreshCount = 0
     }
     if (!isCustomer) sessionStorage.removeItem("jacoh-pending-action")
     await refresh(isCustomer ? result.id : null, result)
+    const rawDest = pending?.returnTo || location.state?.from || "/shop"
     const customerDestination =
-      pending?.returnTo || location.state?.from || "/shop"
+      rawDest.startsWith("/admin") || rawDest.startsWith("/staff") || rawDest === "/login" || rawDest === "/signup"
+        ? "/shop"
+        : rawDest
     navigate(isCustomer ? customerDestination : "/admin/dashboard", {
       replace: true,
     })
@@ -1012,7 +1049,7 @@ let refreshCount = 0
         "jacoh-pending-action",
         JSON.stringify({ ...pendingAction, returnTo }),
       )
-    navigate("/login", { state: { from: returnTo } })
+    setAuthPopup("login")
     notify("Please log in or create an account to continue.")
   }
   const logout = () => {
@@ -1020,6 +1057,8 @@ let refreshCount = 0
   }
   const confirmLogout = async () => {
     await db.logout()
+    localStorage.removeItem("jacoh-session")
+    sessionStorage.removeItem("jacoh-session")
     try {
       for (const k of Object.keys(sessionStorage)) {
         if (k.startsWith("jacoh-")) sessionStorage.removeItem(k)
@@ -1027,7 +1066,8 @@ let refreshCount = 0
     } catch {}
     setUser(null)
     setCart([])
-    navigate("/login")
+    setAuthPopup(null)
+    navigate("/shop", { replace: true })
     notify("You have logged out.")
     setLogoutConfirm(false)
   }
@@ -1038,10 +1078,6 @@ let refreshCount = 0
       }
     : null
   const addCart = async (variantId, qty = 1) => {
-    if (!user || user.role !== "customer") {
-      requestAuth(location.pathname + location.search, { variantId, qty })
-      return
-    }
     let variant = data.productVariants.find((v) => v.id === variantId)
     let old = cart.find((x) => x.variantId === variantId)
     if (!variant || variant.stockQty < (old?.qty || 0) + qty) {
@@ -1054,6 +1090,13 @@ let refreshCount = 0
         )
       : [...cart, { variantId, qty, selected: true }]
     setCart(next)
+    if (!user || user.role !== "customer") {
+      try {
+        localStorage.setItem("jacoh-guest-cart", JSON.stringify(next))
+      } catch {}
+      notify("Added to bag.")
+      return
+    }
     try {
       await db.saveCart(next, user.id)
       notify("Added to bag.")
@@ -1065,6 +1108,12 @@ let refreshCount = 0
   }
   const setCartSaved = async (next) => {
     setCart(next)
+    if (!user || user.role !== "customer") {
+      try {
+        localStorage.setItem("jacoh-guest-cart", JSON.stringify(next))
+      } catch {}
+      return
+    }
     try {
       await db.saveCart(next, user.id)
     } catch (err) {
@@ -1086,6 +1135,7 @@ let refreshCount = 0
     logout,
     navigate,
     requestAuth,
+    openAuthPopup: (mode = "login") => setAuthPopup(mode),
     variantStockStatus,
     adminStockAlerts,
     setAdminStockAlerts,
@@ -1113,16 +1163,15 @@ let refreshCount = 0
           gap: 20,
         }}
       >
-        <img
-          src="/jacoh-step-logo.png"
-          alt="JACOH STEP"
+        <div
           style={{
-            width: 84,
-            height: 84,
-            objectFit: "contain",
+            transform: "scale(1.8)",
+            filter: "drop-shadow(0 0 1.5px rgba(255,255,255,0.75))",
             animation: "jacohPulse 1.6s ease-in-out infinite",
           }}
-        />
+        >
+          <LogoMark />
+        </div>
         <div
           style={{
             width: 140,
@@ -1153,6 +1202,18 @@ let refreshCount = 0
         <div key={location.pathname} className="route-fade-in">
           <Routes>
         <Route
+          path="/"
+          element={
+            <LandingPage
+              app={window.__jacohContext}
+              Logo={Logo}
+              NotificationBell={NotificationBell}
+              money={money}
+              productPrice={productPrice}
+            />
+          }
+        />
+        <Route
           path="/login"
           element={
             current ? (
@@ -1160,7 +1221,13 @@ let refreshCount = 0
                 to={current.role === "customer" ? "/shop" : "/admin/dashboard"}
               />
             ) : (
-              <Auth />
+              <LandingPage
+                app={window.__jacohContext}
+                Logo={Logo}
+                NotificationBell={NotificationBell}
+                money={money}
+                productPrice={productPrice}
+              />
             )
           }
         />
@@ -1172,7 +1239,13 @@ let refreshCount = 0
                 to={current.role === "customer" ? "/shop" : "/admin/dashboard"}
               />
             ) : (
-              <Auth signup />
+              <LandingPage
+                app={window.__jacohContext}
+                Logo={Logo}
+                NotificationBell={NotificationBell}
+                money={money}
+                productPrice={productPrice}
+              />
             )
           }
         />
@@ -1278,6 +1351,20 @@ let refreshCount = 0
         </Modal>
       )}
       {toast && <div className="toast">{toast}</div>}
+      {(authPopup || location.pathname === "/login" || location.pathname === "/signup") && !current && (
+        <AuthPopup
+          mode={authPopup || (location.pathname === "/signup" ? "signup" : "login")}
+          onSwitchMode={(m) => setAuthPopup(m)}
+          onClose={(didLogin) => {
+            setAuthPopup(null)
+            if (!didLogin && (location.pathname === "/login" || location.pathname === "/signup")) {
+              navigate("/shop", { replace: true })
+            }
+          }}
+          app={window.__jacohContext}
+          Logo={Logo}
+        />
+      )}
     </>
   )
 }
@@ -1454,14 +1541,14 @@ function Auth({ signup = false }) {
         <div>
           <div className="card auth-card">
             <Link
-              to={location.state?.from || "/shop"}
+              to={location.state?.from || "/"}
               className="text-link"
               style={{ fontSize: 13, marginBottom: 12, display: "inline-block" }}
             >
               ← Back to shop
             </Link>
             <div style={{ textAlign: "center" }}>
-              <Link to="/shop" aria-label="Go to shop">
+              <Link to="/" aria-label="Go to home">
                 <Logo />
               </Link>
               <h2>{signup ? "Create Account" : "WELCOME BACK"}</h2>
@@ -1678,7 +1765,7 @@ function Auth({ signup = false }) {
               </Link>
             </p>
             <p style={{ textAlign: "center", margin: "10px 0 0", fontSize: 13 }}>
-              <Link className="muted" to={location.state?.from || "/shop"}>
+              <Link className="muted" to={location.state?.from || "/"}>
                 Continue as guest
               </Link>
             </p>
@@ -8579,13 +8666,8 @@ function Profile() {
               e.preventDefault()
               await run(async () => {
                 if (user.role === "customer") {
-                  const birth = new Date(form.dateOfBirth + "T00:00:00")
-                  const cutoff = new Date()
-                  cutoff.setFullYear(cutoff.getFullYear() - 13)
-                  if (birth > cutoff)
-                    throw Error("You must be at least 13 years old.")
-                  if (!/^\+639\d{9}$/.test(form.phone))
-                    throw Error("Enter a valid Philippine mobile number.")
+                  if (form.phone && !/^\+639\d{9}$/.test(form.phone))
+                    throw Error("Enter a valid Philippine mobile number (+639XXXXXXXXX).")
                   if (
                     [...data.customers, ...data.staff].some(
                       (account) =>
@@ -8596,22 +8678,23 @@ function Profile() {
                   )
                     throw Error("This email is already registered.")
                 }
-                await db.update(table, user.id, {
-                  phone: form.phone,
-                  email: form.email,
-                  ...(user.role === "customer"
-                    ? {
-                        firstName: form.firstName,
-                        lastName: form.lastName,
-                        dateOfBirth: form.dateOfBirth,
-                        gender: form.gender,
-                        generation: db.generation(form.dateOfBirth),
-                        address: form.address,
-                        city: form.city,
-                        province: form.province,
-                      }
-                    : { name: form.name, photo: form.photo || "" }),
-                })
+                if (user.role === "customer") {
+                  await db.saveCustomerProfile(user.id, {
+                    firstName: form.firstName,
+                    lastName: form.lastName,
+                    phone: form.phone || "",
+                    address: form.address || "",
+                    city: form.city || "",
+                    province: form.province || "",
+                  })
+                } else {
+                  await db.update(table, user.id, {
+                    phone: form.phone || "",
+                    email: form.email,
+                    name: form.name,
+                    photo: form.photo || "",
+                  })
+                }
                 await db.log(user, "Updated profile", "Profile")
               }, "Profile updated.")
             }}
@@ -8671,47 +8754,26 @@ function Profile() {
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
               />
             </Field>
-            <Field label="Phone">
+            <Field label={user.role === "customer" ? "Phone (optional)" : "Phone"}>
               <input
-                required
-                value={form.phone}
+                required={user.role !== "customer"}
+                value={form.phone || ""}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
               />
             </Field>
-            {user.role === "customer" &&
-              ["address", "city", "province"].map((k) => (
-                <Field label={nice(k)}>
-                  <input
-                    required
-                    value={form[k] || ""}
-                    onChange={(e) => setForm({ ...form, [k]: e.target.value })}
-                  />
-                </Field>
-              ))}
             {user.role === "customer" && (
               <>
-                <Field label="Date of birth">
-                  <input
-                    required
-                    type="date"
-                    value={form.dateOfBirth || ""}
-                    onChange={(e) =>
-                      setForm({ ...form, dateOfBirth: e.target.value })
-                    }
-                  />
-                </Field>
-                <Field label="Gender">
-                  <select
-                    value={form.gender || "Prefer not to say"}
-                    onChange={(e) =>
-                      setForm({ ...form, gender: e.target.value })
-                    }
-                  >
-                    <option>Male</option>
-                    <option>Female</option>
-                    <option>Prefer not to say</option>
-                  </select>
-                </Field>
+                <div className="muted" style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", marginTop: 8 }}>
+                  Delivery details (optional)
+                </div>
+                {["address", "city", "province"].map((k) => (
+                  <Field key={k} label={nice(k)}>
+                    <input
+                      value={form[k] || ""}
+                      onChange={(e) => setForm({ ...form, [k]: e.target.value })}
+                    />
+                  </Field>
+                ))}
               </>
             )}
             <button className="btn primary" style={{ marginTop: 18 }}>
@@ -8767,62 +8829,7 @@ function Profile() {
     </>
   )
 }
-const customerNotifications = [
-  {
-    id: "order-shipped",
-    title: "Order #JS-1024 shipped",
-    description: "Your order is on its way. Track your package.",
-    time: "2h ago",
-    group: "Today",
-    icon: Truck,
-    unread: true,
-  },
-  {
-    id: "wishlist-price-drop",
-    title: "Price drop on your wishlist",
-    description: "Pink Suede Sneakers are now 20% off.",
-    time: "4h ago",
-    group: "Today",
-    icon: Tag,
-    unread: true,
-  },
-  {
-    id: "back-in-stock",
-    title: "Back in stock",
-    description: "Kids Runner Purple in size 25 is available again.",
-    time: "6h ago",
-    group: "Today",
-    icon: Package,
-    unread: true,
-  },
-  {
-    id: "new-arrivals",
-    title: "New arrivals are here",
-    description: "Check out the latest shoes for Men, Women and Kids.",
-    time: "Yesterday",
-    group: "Earlier",
-    icon: Sparkles,
-    unread: false,
-  },
-  {
-    id: "order-delivered",
-    title: "Order #JS-1019 delivered",
-    description: "How was it? Leave a review.",
-    time: "3d ago",
-    group: "Earlier",
-    icon: CheckCircle2,
-    unread: false,
-  },
-  {
-    id: "weekend-sale",
-    title: "Weekend sale: up to 30% off",
-    description: "Limited time on selected brands.",
-    time: "5d ago",
-    group: "Earlier",
-    icon: Percent,
-    unread: false,
-  },
-]
+const customerNotifications = []
 function useCustomerNotifications(user) {
   const storageKey = `jacoh-customer-notifications-read-${user?.id || "guest"}`
   const [readIds, setReadIds] = useState(() => {
@@ -8916,11 +8923,13 @@ function NotificationList({ notifications, onRead }) {
   )
 }
 function NotificationBell({
-  notifications,
-  unreadCount,
-  markRead,
-  markAllRead,
+  notifications = [],
+  unreadCount = 0,
+  markRead = () => {},
+  markAllRead = () => {},
 }) {
+  const { user } = useApp()
+  if (!user) return null
   const navigate = useNavigate()
   const root = useRef(null)
   const [open, setOpen] = useState(false)
@@ -9076,7 +9085,7 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
             >
               <Menu size={18} />
             </button>
-            <Link to="/shop" aria-label="Open all shoes">
+            <Link to="/" aria-label="Go to home">
               <Logo />
             </Link>
             <div className="store-search">
