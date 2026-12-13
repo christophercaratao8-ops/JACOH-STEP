@@ -338,7 +338,10 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
     "04 / 04 — Padded Collar & Woven Laces",
   ]
 
-  const filteredProducts = activeProducts
+  const newestFirst = [...activeProducts].sort(
+    (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  )
+  const filteredProducts = newestFirst
     .filter((prod: any) => {
       const b = brands.find((br: any) => br.id === prod.brandId)
       const matchBrand = activeBrand === "All" || b?.name === activeBrand
@@ -472,7 +475,7 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
           </div>
           <nav style={{ display: "flex", justifyContent: "center", gap: 24, padding: "10px 0", borderTop: "1px solid rgba(255,255,255,0.06)", fontSize: 12, fontWeight: 700, textTransform: "uppercase" }}>
             <Link to="/shop">SHOP ALL</Link>
-            <Link to="/shop">NEW ARRIVALS</Link>
+            <Link to="/shop?collection=new">NEW ARRIVALS</Link>
             <a href="#featured-drops" onClick={() => setActiveGender("Male")}>MEN</a>
             <a href="#featured-drops" onClick={() => setActiveGender("Female")}>WOMEN</a>
             <a href="#featured-drops" onClick={() => setActiveGender("Unisex")}>UNISEX</a>

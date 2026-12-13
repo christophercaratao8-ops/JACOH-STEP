@@ -2,6 +2,7 @@
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import LandingPage, { AuthPopup } from "./LandingPage"
+import { getNewArrivalIds } from "./newArrivals"
 import psgcData from "./data/psgc.json"
 import {
   BrowserRouter,
@@ -9387,7 +9388,7 @@ function ProductCard({ p }) {
     (activeColor ? `?color=${encodeURIComponent(activeColor)}` : "")
   const cardImage =
     (activeColor && p.colorGalleries?.[activeColor]?.[0]) || p.images[0]
-  const isNew = Date.now() - new Date(p.createdAt) <= 30 * 24 * 60 * 60 * 1000
+  const isNew = getNewArrivalIds(data.products).has(p.id)
   let variants = data.productVariants.filter(
     (v) => v.productId === p.id && v.stockQty > 0,
   )
@@ -9600,6 +9601,7 @@ function Catalog() {
             ?.productId === product.id,
       )
       .reduce((total, item) => total + item.qty, 0)
+  const newArrivalIds = getNewArrivalIds(data.products)
   const matches = (product, excluded = "") => {
     const productVariants = data.productVariants.filter(
       (variant) => variant.productId === product.id,
@@ -9608,6 +9610,7 @@ function Catalog() {
     const query = get("q").toLowerCase()
     return (
       product.status === "active" &&
+      (get("collection") !== "new" || newArrivalIds.has(product.id)) &&
       (product.name.toLowerCase().includes(query) ||
         brand?.name.toLowerCase().includes(query)) &&
       (excluded === "gender" ||
