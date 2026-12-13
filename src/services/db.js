@@ -1576,3 +1576,30 @@ export async function markStockAlertRead(alertId) {
   if (error) throw new Error(error.message)
   return true
 }
+
+export async function saveCustomerProfile(customerId, payload) {
+  const { data: { user: authUser } } = await supabase.auth.getUser()
+  if (!authUser?.id || !customerId) throw new Error("Not authenticated.")
+  const { data, error } = await supabase
+    .from("customers")
+    .update({
+      first_name: payload.firstName || "",
+      last_name: payload.lastName || "",
+      phone: payload.phone || "",
+      address: payload.address || "",
+      city: payload.city || "",
+      province: payload.province || "",
+    })
+    .eq("id", customerId)
+    .eq("profile_id", authUser.id)
+    .select("id")
+    .single()
+  if (error) throw new Error(error.message)
+  return data
+}
+
+export async function changePassword(newPassword) {
+  const { error } = await supabase.auth.updateUser({ password: newPassword })
+  if (error) throw new Error(error.message)
+  return true
+}
