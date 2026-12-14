@@ -2,6 +2,7 @@
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import LandingPage, { AuthPopup } from "./LandingPage"
+import OlapCubeExplorer from "./OlapCubeExplorer"
 import { getNewArrivalIds } from "./newArrivals"
 import psgcData from "./data/psgc.json"
 import {
@@ -7345,23 +7346,18 @@ function exportCSV(rows, name) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
+function normalizeReportPaymentMethod(pm) {
+  const s = String(pm || "").trim()
+  if (!s) return "Cash"
+  if (s.toLowerCase() === "cod" || s.toLowerCase() === "cash on delivery") {
+    return "Cash on Delivery"
+  }
+  return s
+}
+
 function Reports() {
   const { data, user, orderDataLoading, orderDataError, retryOrderData } = useApp()
-  if (orderDataError && data.transactions.length === 0)
-    return (
-      <div className="empty">
-        <p>{orderDataError}</p>
-        <button className="btn" onClick={() => retryOrderData()}>
-          Retry
-        </button>
-      </div>
-    )
-  if (orderDataLoading && data.transactions.length === 0)
-    return (
-      <div className="empty">
-        <p className="muted">Loading reports data...</p>
-      </div>
-    )
+  const [reportTab, setReportTab] = useSessionState("jacoh-rep-tab", "olap")
   const [granularity, setGranularity] = useSessionState("jacoh-rep-granularity", "monthly")
   const [drillYear, setDrillYear] = useSessionState("jacoh-rep-drillYear", null)
   const [drillQuarter, setDrillQuarter] = useSessionState("jacoh-rep-drillQuarter", null)
@@ -7419,7 +7415,7 @@ function Reports() {
   const filteredTx = useMemo(() => {
     return (data.transactions || []).filter((t) => {
       if (channel && t.channel !== channel) return false
-      if (paymentMethod && t.paymentMethod !== paymentMethod) return false
+      if (paymentMethod && normalizeReportPaymentMethod(t.paymentMethod) !== paymentMethod) return false
       if (statusFilter && t.status !== statusFilter) return false
       if (categoryId && !txMeta.txCats.get(t.id)?.has(categoryId)) return false
       if (brandId && !txMeta.txBrands.get(t.id)?.has(brandId)) return false
@@ -7494,12 +7490,12 @@ function Reports() {
   }, [filteredTx, granularity, refundByTx])
 
   const paymentBreakdown = useMemo(() => {
-    const methods = ["GCash", "Maya", "QR Ph", "Cash", "COD"]
+    const methods = ["GCash", "Maya", "QR Ph", "Cash", "Cash on Delivery"]
     const map = Object.fromEntries(methods.map((m) => [m, { method: m, count: 0, rev: 0 }]))
     let totalRev = 0
     filteredTx.forEach((t) => {
       if (t.status !== "Completed" && t.status !== "Refunded") return
-      const pm = t.paymentMethod || "Cash"
+      const pm = normalizeReportPaymentMethod(t.paymentMethod)
       if (!map[pm]) map[pm] = { method: pm, count: 0, rev: 0 }
       map[pm].count++
       map[pm].rev += Number(t.total || 0)
@@ -7515,7 +7511,7 @@ function Reports() {
       colDim === "channel"
         ? ["walk-in-sale", "online-order"]
         : colDim === "payment"
-          ? ["GCash", "Maya", "QR Ph", "Cash", "COD"]
+          ? ["GCash", "Maya", "QR Ph", "Cash", "Cash on Delivery"]
           : ["Completed", "Pending", "Processing", "Cancelled", "Refunded"]
     const colLabels = {
       "walk-in-sale": "Walk-in Sales",
@@ -7550,7 +7546,7 @@ function Reports() {
         colDim === "channel"
           ? t.channel
           : colDim === "payment"
-            ? t.paymentMethod
+            ? normalizeReportPaymentMethod(t.paymentMethod)
             : t.status
       const isRevTx = t.status === "Completed" || t.status === "Refunded"
       const val =
@@ -7683,6 +7679,24 @@ function Reports() {
   })
   const polyPoints = points.map((pt) => `${pt.cx},${pt.y}`).join(" ")
 
+  if (orderDataError && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p>{orderDataError}</p>
+        <button className="btn" onClick={() => retryOrderData()}>
+          Retry
+        </button>
+      </div>
+    )
+  if (orderDataLoading && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p className="muted">Loading reports data...</p>
+      </div>
+    )
+
+  const labelStep = Math.max(1, Math.ceil(points.length / 10))
+
   return (
     <div className="space-y-4">
       <Heading
@@ -7691,8 +7705,34 @@ function Reports() {
             SALES &amp; REVENUE <span className="maroon">ANALYTICS.</span>
           </>
         }
-        description="Track store revenue, channel performance, payment trends, and inventory valuation across periods."
+        description="Track store revenue, channel performance, payment trends, and multi-dimensional ROLAP analytics."
+        action={
+          <div className="toggle">
+            <button
+              className={reportTab === "olap" ? "selected" : ""}
+              onClick={() => setReportTab("olap")}
+            >
+              OLAP Cube Explorer
+            </button>
+            <button
+              className={reportTab === "classic" ? "selected" : ""}
+              onClick={() => setReportTab("classic")}
+            >
+              Classic Analytics
+            </button>
+          </div>
+        }
       />
+
+      {reportTab === "olap" ? (
+        <OlapCubeExplorer
+          organizationId={user?.organizationId || data.organization?.[0]?.id}
+          user={user}
+          money={money}
+          onExportCsv={exportCSV}
+        />
+      ) : (
+        <>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -7733,7 +7773,7 @@ function Reports() {
             aria-label="Payment"
           >
             <option value="">All Payments</option>
-            {["GCash", "Maya", "QR Ph", "Cash", "COD"].map((pm) => (
+            {["GCash", "Maya", "QR Ph", "Cash", "Cash on Delivery"].map((pm) => (
               <option key={pm} value={pm}>{pm}</option>
             ))}
           </select>
@@ -7845,8 +7885,9 @@ function Reports() {
             </div>
           ) : (
             <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[150px] overflow-visible">
-              {points.map((pt) => {
+              {points.map((pt, idx) => {
                 const clickable = granularity === "yearly" || granularity === "quarterly"
+                const showLabel = idx % labelStep === 0 || idx === points.length - 1
                 return (
                   <g
                     key={pt.key}
@@ -7860,17 +7901,19 @@ function Reports() {
                       width={barW}
                       height={pt.h}
                       rx={3}
-                      fill="var(--maroon)"
+                      fill="#9E2F54"
                     />
-                    <text
-                      x={pt.cx}
-                      y={svgH - 6}
-                      textAnchor="middle"
-                      fill="#a1a1aa"
-                      fontSize="9"
-                    >
-                      {pt.label}
-                    </text>
+                    {showLabel && (
+                      <text
+                        x={pt.cx}
+                        y={svgH - 6}
+                        textAnchor="middle"
+                        fill="#D4D4D8"
+                        fontSize="9"
+                      >
+                        {pt.label}
+                      </text>
+                    )}
                   </g>
                 )
               })}
@@ -8054,6 +8097,8 @@ function Reports() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   )
 }

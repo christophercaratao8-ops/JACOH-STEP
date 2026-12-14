@@ -1625,3 +1625,39 @@ export async function changePassword(newPassword) {
   if (error) throw new Error(error.message)
   return true
 }
+
+export async function fetchOlapCubeMeta(orgId) {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) throw new Error("Organization ID is required.")
+  const { data, error } = await supabase.rpc("olap_cube_meta", {
+    p_org_id: targetOrgId,
+  })
+  if (error) throw new Error(error.message)
+  return data
+}
+
+export async function queryOlapCube({
+  orgId,
+  rowDim = "time_year",
+  colDim = "channel",
+  measure = "net_revenue",
+  filters = {},
+  timeLevel = "time_year",
+  limit = 15,
+  offset = 0,
+}) {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) throw new Error("Organization ID is required.")
+  const { data, error } = await supabase.rpc("olap_cube_query", {
+    p_org_id: targetOrgId,
+    p_row_dim: rowDim,
+    p_col_dim: colDim,
+    p_measure: measure,
+    p_filters: filters || {},
+    p_time_level: timeLevel,
+    p_limit: limit,
+    p_offset: offset,
+  })
+  if (error) throw new Error(error.message)
+  return data
+}

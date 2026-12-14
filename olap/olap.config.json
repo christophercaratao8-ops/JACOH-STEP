@@ -1,0 +1,79 @@
+{
+  "version": "1.0.0",
+  "systemName": "JACOH STEP",
+  "timezone": "Asia/Manila",
+  "multiTenant": {
+    "enabled": true,
+    "tenantColumn": "organization_id",
+    "allowedRoles": ["owner", "staff", "super_admin"]
+  },
+  "fact": {
+    "view": "olap_fact_sales",
+    "sourceTable": "transactions",
+    "lineItemsTable": "transaction_items",
+    "refundsTable": "refunds",
+    "dateColumn": "date"
+  },
+  "measures": [
+    { "id": "net_revenue", "label": "Net Revenue", "format": "currency", "formula": "gross_revenue - approved_refunds" },
+    { "id": "gross_revenue", "label": "Gross Revenue", "format": "currency", "formula": "SUM(total) for Completed + Refunded" },
+    { "id": "approved_refunds", "label": "Approved Refunds", "format": "currency", "formula": "SUM(refunds.amount) where status = Approved" },
+    { "id": "order_count", "label": "Order Count", "format": "integer", "formula": "COUNT(transactions)" },
+    { "id": "units_sold", "label": "Units Sold", "format": "integer", "formula": "SUM(transaction_items.qty)" },
+    { "id": "discount_total", "label": "Discounts", "format": "currency", "formula": "SUM(discount)" },
+    { "id": "shipping_total", "label": "Shipping Fees", "format": "currency", "formula": "SUM(shipping_fee)" }
+  ],
+  "hierarchies": [
+    {
+      "id": "time",
+      "label": "Time",
+      "levels": [
+        { "id": "time_year", "label": "Year" },
+        { "id": "time_quarter", "label": "Quarter" },
+        { "id": "time_month", "label": "Month" },
+        { "id": "time_day", "label": "Day" }
+      ]
+    },
+    {
+      "id": "product",
+      "label": "Product",
+      "levels": [
+        { "id": "category", "label": "Category" },
+        { "id": "brand", "label": "Brand" },
+        { "id": "product", "label": "Product" }
+      ]
+    },
+    {
+      "id": "geography",
+      "label": "Geography",
+      "levels": [
+        { "id": "province", "label": "Province" },
+        { "id": "city", "label": "City" }
+      ]
+    }
+  ],
+  "dimensions": [
+    { "id": "time_year", "label": "Year", "hierarchy": "time", "dimView": "olap_dim_time" },
+    { "id": "time_quarter", "label": "Quarter", "hierarchy": "time", "dimView": "olap_dim_time" },
+    { "id": "time_month", "label": "Month", "hierarchy": "time", "dimView": "olap_dim_time" },
+    { "id": "time_day", "label": "Day", "hierarchy": "time", "dimView": "olap_dim_time" },
+    { "id": "category", "label": "Category", "hierarchy": "product", "dimView": "olap_dim_product" },
+    { "id": "brand", "label": "Brand", "hierarchy": "product", "dimView": "olap_dim_product" },
+    { "id": "product", "label": "Product", "hierarchy": "product", "dimView": "olap_dim_product" },
+    { "id": "gender", "label": "Gender", "hierarchy": null, "dimView": "olap_dim_product" },
+    { "id": "channel", "label": "Channel", "hierarchy": null, "dimView": "olap_dim_channel" },
+    { "id": "payment_method", "label": "Payment Method", "hierarchy": null, "dimView": "olap_dim_payment", "normalizationNote": "Groups COD and Cash on Delivery into Cash on Delivery" },
+    { "id": "status", "label": "Order Status", "hierarchy": null, "dimView": "olap_dim_status" },
+    { "id": "province", "label": "Province", "hierarchy": "geography", "dimView": "olap_dim_geography" },
+    { "id": "city", "label": "City", "hierarchy": "geography", "dimView": "olap_dim_geography" }
+  ],
+  "missingFields": [
+    { "field": "store / branch", "handling": "Single store per organization_id; option omitted" },
+    { "field": "region", "handling": "Geography hierarchy starts at delivery_province > delivery_city" },
+    { "field": "customers.province / city", "handling": "0 of 48 customer rows populated; using transactions.delivery_province / delivery_city (715 populated rows, In-Store / Unspecified for walk-ins)" }
+  ],
+  "rpc": {
+    "meta": "olap_cube_meta",
+    "query": "olap_cube_query"
+  }
+}
