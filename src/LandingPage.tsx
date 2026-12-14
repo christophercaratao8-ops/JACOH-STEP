@@ -603,14 +603,14 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
       </section>
 
       {/* 5. SCROLL-DRIVEN SNEAKER ASSEMBLY */}
-      <section id="anatomy" style={{ padding: "64px 0", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+      <section id="anatomy" style={{ padding: "64px 0", scrollMarginTop: 140, borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
         <div className="store-container" style={{ padding: "0 16px" }}>
           <div style={{ maxWidth: 640, marginBottom: 40 }}>
-            <span className="badge">✨ CRAFTED LAYER BY LAYER • HOLIDAY EDITION</span>
+            <span className="badge">SHOE GUIDE</span>
             <h2 className="display" style={{ fontSize: "clamp(32px, 4vw, 48px)", margin: "10px 0" }}>
-              THE ANATOMY OF A <span style={{ color: "#e59a3c" }}>{org.name || "JACOH STEP"}</span>
+              Parts of a <span style={{ color: "#e59a3c" }}>Shoe</span>
             </h2>
-            <p className="muted">Scroll down to assemble every precision-engineered layer.</p>
+            <p className="muted">General guide. Materials vary by brand and model.</p>
           </div>
 
           <div ref={anatomyRef} style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 32, alignItems: "start" }}>
@@ -667,10 +667,10 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
 
             <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
               {[
-                ["01 / 04", "Outsole & Grip", "High-abrasion rubber paired with traction lugs for wet streets and hardwood courts."],
-                ["02 / 04", "Midsole Cushioning", "Dual-density sculpted EVA foam with heel air-cushioning for all-day comfort."],
-                ["03 / 04", "Premium Upper & Gold Trim", "Full-grain leather reinforced with suede overlays and signature gold speed trim."],
-                ["04 / 04", "Padded Collar & Woven Laces", "Plush ankle cushioning and woven laces complete the silhouette."],
+                ["01 / 04", "Outsole", "The bottom layer that touches the ground and provides grip."],
+                ["02 / 04", "Midsole", "The middle layer between the outsole and upper that adds cushioning."],
+                ["03 / 04", "Upper", "The main body of the shoe that covers and supports the foot."],
+                ["04 / 04", "Laces and Tongue", "Secures the shoe and helps adjust the fit."],
               ].map(([num, title, desc]) => (
                 <article key={num} className="card" style={{ padding: 24, minHeight: 180 }}>
                   <span className="badge">{num}</span>
