@@ -5,6 +5,7 @@ import LandingPage, { AuthPopup } from "./LandingPage"
 import OlapCubeExplorer from "./OlapCubeExplorer"
 import { supabase } from "./lib/supabase.js"
 import { getNewArrivalIds } from "./newArrivals"
+import { cardThumb } from "./cardThumbs"
 import psgcData from "./data/psgc.json"
 import {
   BrowserRouter,
@@ -9573,8 +9574,9 @@ function ProductCard({ p }) {
     "/shop/product/" +
     p.id +
     (activeColor ? `?color=${encodeURIComponent(activeColor)}` : "")
-  const cardImage =
-    (activeColor && p.colorGalleries?.[activeColor]?.[0]) || p.images[0]
+  const cardImage = cardThumb(
+    (activeColor && p.colorGalleries?.[activeColor]?.[0]) || p.images[0],
+  )
   const isNew = getNewArrivalIds(data.products).has(p.id)
   let variants = data.productVariants.filter(
     (v) => v.productId === p.id && v.stockQty > 0,

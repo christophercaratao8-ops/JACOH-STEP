@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Link } from "react-router-dom"
+import { cardThumb } from "./cardThumbs"
 
 const BULBS = ["gold", "crimson", "warm"]
 
@@ -705,7 +706,7 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
               return (
                 <div key={prod.id} className="card product-card">
                   <Link to={`/shop/product/${prod.id}`} className="photo-box" style={{ display: "block" }}>
-                    {prod.images?.[0] && <img src={prod.images[0]} alt={prod.name} className="product-photo" />}
+                    {prod.images?.[0] && <img src={cardThumb(prod.images[0])} alt={prod.name} className="product-photo" />}
                   </Link>
                   <div className="info">
                     <div className="muted" style={{ fontSize: 11, textTransform: "uppercase" }}>{b?.name || org.name || "JACOH STEP"} · {prod.gender}</div>
