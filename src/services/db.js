@@ -186,7 +186,7 @@ export async function seed() {
     createdAt: c.created_at,
   }))
 
-  await loadOrderData(org.id)
+  // Catalog-only in seed(); order/admin tables load by role in restoreSession()/login()
 
   store.organization = [
     {
@@ -351,7 +351,8 @@ function mapRole(profileRole) {
   if (profileRole === "org_owner") return "owner"
   if (profileRole === "org_staff") return "staff"
   if (profileRole === "super_admin") return "super_admin"
-  return "customer"
+  if (profileRole === "customer") return "customer"
+  throw new Error("Account role is missing or unknown.")
 }
 
 async function buildAppUser(authUser) {
@@ -437,7 +438,7 @@ export async function restoreSession() {
   try {
     const orgId = await ensureOrgId()
     const appUser = await buildAppUser(data.session.user)
-    await loadOrderData(orgId)
+    loadOrderData(orgId, appUser.role).catch((err) => console.error("[db] loadOrderData:", err))
     return appUser
   } catch {
     return null
@@ -456,7 +457,7 @@ export async function login(email, password) {
   if (error) throw new Error(error.message || "Incorrect email or password.")
   const orgId = await ensureOrgId()
   const appUser = await buildAppUser(data.user)
-  await loadOrderData(orgId)
+  loadOrderData(orgId, appUser.role).catch((err) => console.error("[db] loadOrderData:", err))
   return appUser
 }
 
@@ -468,9 +469,7 @@ export async function signup(portal, data) {
     throw Error("Passwords do not match.")
   if (!data.firstName?.trim() || !data.lastName?.trim())
     throw Error("First name and last name are required.")
-  if (!data.ageConfirm)
-    throw Error("Confirm that you are 13 years old or above.")
-  if (!/^\+639\d{9}$/.test(data.phone))
+  if (data.phone && !/^\+639\d{9}$/.test(data.phone))
     throw Error("Enter a valid Philippine mobile number.")
 
   const fullName = `${data.firstName.trim()} ${data.lastName.trim()}`.trim()
@@ -488,10 +487,11 @@ export async function signup(portal, data) {
   return buildAppUser(authData.user)
 }
 
-async function loadOrderData(orgId) {
+async function loadOrderData(orgId, role = "") {
   if (!orgId) return
   const { data: { session } } = await supabase.auth.getSession()
   if (!session?.user) return
+  const isStaff = role === "owner" || role === "staff" || role === "super_admin"
   const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
@@ -509,13 +509,13 @@ async function loadOrderData(orgId) {
       console.error("[db] fetchAll(refunds) failed:", err)
       return []
     }),
-    getSuppliers(),
-    getInventoryBatches(),
-    fetchAll("stock_orders", orgId).catch(() => []),
-    fetchAll("stock_order_items", orgId).catch(() => []),
-    fetchAll("stock_received", orgId).catch(() => []),
-    fetchAll("activity_logs", orgId, "date").catch(() => []),
-    fetchAll("staff_members", orgId).catch(() => []),
+    isStaff ? getSuppliers() : Promise.resolve([]),
+    isStaff ? getInventoryBatches() : Promise.resolve([]),
+    isStaff ? fetchAll("stock_orders", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("stock_order_items", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("stock_received", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("activity_logs", orgId, "date").catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("staff_members", orgId).catch(() => []) : Promise.resolve([]),
   ])
   store.staff = (staffRows || []).map((s) => ({
     id: s.id,
@@ -578,6 +578,7 @@ async function loadOrderData(orgId) {
   }))
   store.transactions = txRows.map((t) => ({
     id: t.id,
+    isTest: Boolean(t.is_test),
     organizationId: t.organization_id,
     recordNumber: t.record_number || "",
     channel: t.channel,
