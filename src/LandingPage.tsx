@@ -346,7 +346,13 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
     .filter((prod: any) => {
       const b = brands.find((br: any) => br.id === prod.brandId)
       const matchBrand = activeBrand === "All" || b?.name === activeBrand
-      const matchGender = activeGender === "All" || prod.gender === activeGender
+      const matchGender =
+        activeGender === "All" ||
+        (activeGender === "Male"
+          ? ["Male", "Unisex"].includes(prod.gender)
+          : activeGender === "Female"
+            ? ["Female", "Unisex"].includes(prod.gender)
+            : prod.gender === activeGender)
       const q = search.trim().toLowerCase()
       const matchSearch =
         !q ||
@@ -479,6 +485,7 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
             <Link to="/shop?collection=new">NEW ARRIVALS</Link>
             <a href="#featured-drops" onClick={() => setActiveGender("Male")}>MEN</a>
             <a href="#featured-drops" onClick={() => setActiveGender("Female")}>WOMEN</a>
+            <a href="#featured-drops" onClick={() => setActiveGender("Kids")}>KIDS</a>
             <a href="#featured-drops" onClick={() => setActiveGender("Unisex")}>UNISEX</a>
             <a href="#brands">BRANDS</a>
             <a href="#anatomy" style={{ color: "#962650" }}>ANATOMY</a>

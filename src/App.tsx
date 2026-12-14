@@ -9416,6 +9416,9 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
             </button>
           </div>
           <nav className={"store-links " + (menu ? "open" : "")}>
+            <Link to="/shop" onClick={() => setMenu(false)}>
+              Shop All
+            </Link>
             <Link to="/shop?collection=new" onClick={() => setMenu(false)}>
               New Arrivals
             </Link>
@@ -9424,6 +9427,9 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
             </Link>
             <Link to="/shop?gender=Female" onClick={() => setMenu(false)}>
               Women
+            </Link>
+            <Link to="/shop?gender=Unisex" onClick={() => setMenu(false)}>
+              Unisex
             </Link>
             <Link
               to="/shop?gender=Kids"
@@ -9848,6 +9854,9 @@ function Catalog() {
   const activeKidsGroup =
     KIDS_SIZE_GROUPS.find((group) => group.name === kidsSizeGroup) ||
     KIDS_SIZE_GROUPS[0]
+  const activeProductIds = new Set(
+    data.products.filter((p) => p.status === "active").map((p) => p.id),
+  )
   const sizes = isKidsPage
     ? activeKidsGroup.sizes
     : isMenPage
@@ -9856,7 +9865,13 @@ function Catalog() {
         ? EU_SIZES.Women
         : selected.gender.includes("Unisex")
           ? EU_SIZES.Unisex
-          : numberRange(35, 47)
+          : [
+              ...new Set(
+                data.productVariants
+                  .filter((v) => activeProductIds.has(v.productId))
+                  .map((v) => v.size),
+              ),
+            ].sort((a, b) => a - b)
   const colors = [
     ...new Set(data.productVariants.map((variant) => variant.color)),
   ]
@@ -9900,7 +9915,9 @@ function Catalog() {
           ? "Men"
           : selected.gender[0] === "Female"
             ? "Women"
-            : "Unisex"
+            : selected.gender[0] === "Kids"
+              ? "Kids"
+              : "Unisex"
         : selected.category.length === 1
           ? data.categories.find((item) => item.id === selected.category[0])
               ?.name
