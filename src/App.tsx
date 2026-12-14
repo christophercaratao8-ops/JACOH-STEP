@@ -11237,6 +11237,27 @@ function Checkout() {
     }
     setAddrErrors({})
     setPlacing(true)
+    if (payment !== "Cash on Delivery") {
+      const pmRes = await run(async () => {
+        return db.createPaymongoCheckout({
+          organizationId: org.id,
+          items: selected.map((c) => ({ variantId: c.variantId, qty: c.qty })),
+          paymentMethod: payment,
+          courier,
+          deliveryAddress: address.street,
+          deliveryCity: address.city,
+          deliveryProvince: address.province,
+          contactNumber: address.phone,
+        })
+      }, "Redirecting to PayMongo checkout...")
+      if (pmRes?.checkout_url) {
+        await setCartSaved(cart.filter((c) => !c.selected))
+        window.location.href = pmRes.checkout_url
+        return
+      }
+      setPlacing(false)
+      return
+    }
     let result = await run(async () => {
       const order = await db.saveSale(
         {

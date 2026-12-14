@@ -1,0 +1,15 @@
+name: PayMongo Unpaid Order Cleanup
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call cleanup-expired endpoint
+        run: |
+          curl -fsS -X POST "${{ secrets.APP_URL }}/api/paymongo/cleanup-expired" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}"

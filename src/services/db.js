@@ -936,6 +936,23 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
     if (current.status === "Processing" && user?.role === "customer") {
       throw new Error("This order can no longer be cancelled.")
     }
+    if (user?.role === "customer") {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (session?.access_token) {
+        const resp = await fetch("/api/paymongo/cancel-order", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ transactionId, reason: reason || "" }),
+        })
+        const json = await resp.json()
+        if (!resp.ok) throw new Error(json.error || "Could not cancel order.")
+        await loadOrderData(current.organization_id || activeOrgId)
+        return json.cancelled
+      }
+    }
     const { data: cancelled, error: cancelErr } = await supabase.rpc("cancel_order", {
       p_transaction_id: transactionId,
       p_reason: reason || "",
@@ -1624,6 +1641,24 @@ export async function changePassword(newPassword) {
   const { error } = await supabase.auth.updateUser({ password: newPassword })
   if (error) throw new Error(error.message)
   return true
+}
+
+export async function createPaymongoCheckout(payload) {
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session?.access_token) throw new Error("Please log in to continue.")
+  const resp = await fetch("/api/paymongo/create-checkout", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify(payload),
+  })
+  const json = await resp.json()
+  if (!resp.ok || !json.checkout_url) {
+    throw new Error(json.error || "Could not start PayMongo checkout.")
+  }
+  return json
 }
 
 export async function fetchOlapCubeMeta(orgId) {
