@@ -143,6 +143,7 @@ export default function OlapCubeExplorer({
 
   // Hierarchy drill state + breadcrumbs
   const [timeDrill, setTimeDrill] = useState<{ year?: string; quarter?: string; month?: string }>({})
+  const [defaultYearApplied, setDefaultYearApplied] = useState<boolean>(false)
   const [productDrill, setProductDrill] = useState<{ level: "category" | "brand" | "product"; category?: string; brand?: string }>({ level: "category" })
   const [geoDrill, setGeoDrill] = useState<{ level: "province" | "city"; province?: string }>({ level: "province" })
 
@@ -215,12 +216,17 @@ export default function OlapCubeExplorer({
   const loadMeta = useCallback(async () => {
     if (!organizationId) return
     try {
-      const m = await db.fetchOlapCubeMeta(organizationId)
-      setMeta(m as OlapMeta)
+      const m = (await db.fetchOlapCubeMeta(organizationId)) as OlapMeta
+      setMeta(m)
+      if (!defaultYearApplied && m?.years?.length) {
+        const latestYear = m.years[m.years.length - 1]
+        setTimeDrill({ year: latestYear })
+        setDefaultYearApplied(true)
+      }
     } catch (err: unknown) {
       console.error("[OLAP] meta error:", err)
     }
-  }, [organizationId])
+  }, [organizationId, defaultYearApplied])
 
   const runQuery = useCallback(async () => {
     if (!organizationId) return
@@ -268,7 +274,8 @@ export default function OlapCubeExplorer({
     setSliceDim("channel")
     setSliceValue("")
     setDiceFilters({})
-    setTimeDrill({})
+    const latestYear = meta?.years?.length ? meta.years[meta.years.length - 1] : undefined
+    setTimeDrill(latestYear ? { year: latestYear } : {})
     setProductDrill({ level: "category" })
     setGeoDrill({ level: "province" })
     setCrossFilters([])
@@ -755,6 +762,19 @@ export default function OlapCubeExplorer({
                 <ArrowUp size={12} /> Roll-up Time
               </button>
             )}
+            {timeLevel === "time_year" && (
+              <button
+                className="btn small"
+                onClick={() => {
+                  setTimeLevel("time_quarter")
+                  if (rowDim === "time_year") setRowDim("time_quarter")
+                  if (colDim === "time_year") setColDim("time_quarter")
+                  setPage(1)
+                }}
+              >
+                Drill-down Quarter
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -830,49 +850,67 @@ export default function OlapCubeExplorer({
 
       {/* KPI CARDS */}
       {kpi && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div className="card metric">
             <div className="text-[11px] uppercase tracking-wider text-zinc-400">TOTAL ORDERS</div>
-            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+            <div
+              className="font-bold text-white mt-1 tabular-nums break-words"
+              style={{ fontSize: "clamp(1.2rem, 1.9vw, 1.55rem)" }}
+            >
               {kpi.total_orders.toLocaleString()}
             </div>
-            <div className="text-[11px] text-zinc-400 mt-1 truncate">
+            <div className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
               {kpi.completed_orders} Completed · {kpi.refunded_orders} Refunded
             </div>
           </div>
           <div className="card metric">
             <div className="text-[11px] uppercase tracking-wider text-zinc-400">GROSS REVENUE</div>
-            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+            <div
+              className="font-bold text-white mt-1 tabular-nums break-words"
+              style={{ fontSize: "clamp(1.2rem, 1.9vw, 1.55rem)" }}
+            >
               {money(kpi.gross_revenue)}
             </div>
-            <div className="text-[11px] text-zinc-400 mt-1 truncate">
+            <div className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
               Completed + Refunded
             </div>
           </div>
           <div className="card metric">
             <div className="text-[11px] uppercase tracking-wider text-zinc-400">APPROVED REFUNDS</div>
-            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+            <div
+              className="font-bold text-white mt-1 tabular-nums break-words"
+              style={{ fontSize: "clamp(1.2rem, 1.9vw, 1.55rem)" }}
+            >
               {money(kpi.approved_refunds)}
             </div>
-            <div className="text-[11px] text-zinc-400 mt-1 truncate">
+            <div className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
               Deducted from Gross
             </div>
           </div>
           <div className="card metric">
             <div className="text-[11px] uppercase tracking-wider text-[#D9822B]">NET REVENUE</div>
-            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+            <div
+              className="font-bold text-white mt-1 tabular-nums break-words"
+              style={{ fontSize: "clamp(1.2rem, 1.9vw, 1.55rem)" }}
+            >
               {money(kpi.net_revenue)}
             </div>
-            <div className="text-[11px] text-zinc-400 mt-1 truncate">
+            <div className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
               Gross minus Approved Refunds
+              {measure === "net_revenue" && result && Math.abs(Number(kpi.net_revenue) - Number(result.grand_total)) >= 0.01 && (
+                <span className="text-red-400 ml-1">(Mismatch with Pivot)</span>
+              )}
             </div>
           </div>
           <div className="card metric">
             <div className="text-[11px] uppercase tracking-wider text-zinc-400">UNITS SOLD</div>
-            <div className="text-2xl font-bold text-white mt-1 tabular-nums">
+            <div
+              className="font-bold text-white mt-1 tabular-nums break-words"
+              style={{ fontSize: "clamp(1.2rem, 1.9vw, 1.55rem)" }}
+            >
               {kpi.units_sold.toLocaleString()}
             </div>
-            <div className="text-[11px] text-zinc-400 mt-1 truncate">
+            <div className="text-[11px] text-zinc-400 mt-1 leading-relaxed">
               Discounts: {money(kpi.discount_total)}
             </div>
           </div>
