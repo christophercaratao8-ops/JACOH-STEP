@@ -487,10 +487,24 @@ export async function signup(portal, data) {
   return buildAppUser(authData.user)
 }
 
+let orderDataPromise = null
+let orderDataLoadedKey = ""
+
+export async function ensureOrderDataLoaded(orgId, role = "") {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) return false
+  const key = `${targetOrgId}:${role || ""}`
+  if (orderDataLoadedKey === key && !orderDataPromise) return true
+  if (orderDataPromise) return orderDataPromise
+  return loadOrderData(targetOrgId, role)
+}
+
 async function loadOrderData(orgId, role = "") {
-  if (!orgId) return
+  if (!orgId) return false
   const { data: { session } } = await supabase.auth.getSession()
-  if (!session?.user) return
+  if (!session?.user) return false
+  const key = `${orgId}:${role || ""}`
+  const run = (async () => {
   const isStaff = role === "owner" || role === "staff" || role === "super_admin"
   const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
@@ -645,6 +659,13 @@ async function loadOrderData(orgId, role = "") {
       forwardedBy: r.forwarded_by || null,
     }
   })
+    orderDataLoadedKey = key
+    return true
+  })().finally(() => {
+    if (orderDataPromise === run) orderDataPromise = null
+  })
+  orderDataPromise = run
+  return run
 }
 
 export async function saveSale(payload) {

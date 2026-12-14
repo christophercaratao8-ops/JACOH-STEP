@@ -862,6 +862,8 @@ function AppInner() {
   const [variantStockStatus, setVariantStockStatus] = useState([])
   const [adminStockAlerts, setAdminStockAlerts] = useState([])
   const [stockAlertError, setStockAlertError] = useState("")
+  const [orderDataLoading, setOrderDataLoading] = useState(false)
+  const [orderDataError, setOrderDataError] = useState("")
   const navigate = useNavigate()
   const location = useLocation()
 let refreshCount = 0
@@ -902,6 +904,27 @@ let refreshCount = 0
         img.src = src
       })
       const resolvedUser = await sessionPromise
+      if (resolvedUser) {
+        setOrderDataLoading(true)
+        setOrderDataError("")
+        db.ensureOrderDataLoaded(resolvedUser.organizationId, resolvedUser.role)
+          .then(async () => {
+            const orderFreshData = Object.fromEntries(
+              await Promise.all(tables.map(async (t) => [t, await db.list(t)])),
+            )
+            setData(orderFreshData)
+          })
+          .catch((err) => {
+            console.error("[App] ensureOrderDataLoaded failed:", err)
+            setOrderDataError(err?.message || "Could not load order data.")
+          })
+          .finally(() => {
+            setOrderDataLoading(false)
+          })
+      } else {
+        setOrderDataLoading(false)
+        setOrderDataError("")
+      }
       if (resolvedUser && (resolvedUser.role === "owner" || resolvedUser.role === "staff")) {
         setStockAlertError("")
         const [vStatus, sAlerts] = await Promise.all([
@@ -1141,6 +1164,9 @@ let refreshCount = 0
     adminStockAlerts,
     setAdminStockAlerts,
     stockAlertError,
+    orderDataLoading,
+    orderDataError,
+    retryOrderData: () => refresh(user),
   }
   if (loadError)
     return (
@@ -2761,7 +2787,7 @@ function calcNetRevenue(data, startKey, endKey) {
 }
 
 function StaffDashboard() {
-  const { data, user, navigate } = useApp()
+  const { data, user, navigate, orderDataLoading, orderDataError, retryOrderData } = useApp()
   const [period, setPeriod] = useState("Month")
   const [liveRefunds, setLiveRefunds] = useState(data.refunds || [])
   useEffect(() => {
@@ -2884,6 +2910,21 @@ function StaffDashboard() {
     }))
     .sort((a, b) => b.units - a.units)
     .slice(0, 5)
+  if (orderDataError && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p>{orderDataError}</p>
+        <button className="btn" onClick={() => retryOrderData()}>
+          Retry
+        </button>
+      </div>
+    )
+  if (orderDataLoading && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p className="muted">Loading dashboard data...</p>
+      </div>
+    )
   return (
     <>
       <Heading
@@ -7305,7 +7346,22 @@ function exportCSV(rows, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
 function Reports() {
-  const { data, user } = useApp()
+  const { data, user, orderDataLoading, orderDataError, retryOrderData } = useApp()
+  if (orderDataError && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p>{orderDataError}</p>
+        <button className="btn" onClick={() => retryOrderData()}>
+          Retry
+        </button>
+      </div>
+    )
+  if (orderDataLoading && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p className="muted">Loading reports data...</p>
+      </div>
+    )
   const [granularity, setGranularity] = useSessionState("jacoh-rep-granularity", "monthly")
   const [drillYear, setDrillYear] = useSessionState("jacoh-rep-drillYear", null)
   const [drillQuarter, setDrillQuarter] = useSessionState("jacoh-rep-drillQuarter", null)
