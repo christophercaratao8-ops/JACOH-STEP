@@ -3,6 +3,7 @@ import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from
 import { createPortal } from "react-dom"
 import LandingPage, { AuthPopup } from "./LandingPage"
 import OlapCubeExplorer from "./OlapCubeExplorer"
+import { supabase } from "./lib/supabase.js"
 import { getNewArrivalIds } from "./newArrivals"
 import psgcData from "./data/psgc.json"
 import {
@@ -1169,6 +1170,101 @@ let refreshCount = 0
     orderDataError,
     retryOrderData: () => refresh(user),
   }
+  useEffect(() => {
+    if (!current?.id) return
+    const isCust = current.role === "customer"
+    const isStaff = current.role === "owner" || current.role === "staff" || current.role === "super_admin"
+    if (!isCust && !isStaff) return
+
+    let subscribed = false
+    let pollTimer = null
+    const filterExpr = isCust
+      ? `customer_id=eq.${current.id}`
+      : `organization_id=eq.${current.organizationId}`
+
+    const channel = supabase
+      .channel(`order-tracking-${current.id}`)
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "transactions", filter: filterExpr },
+        (payload) => {
+          const row = payload.new
+          if (!row?.id) return
+          setData((prev) => {
+            if (!prev?.transactions) return prev
+            const exists = prev.transactions.some((t) => t.id === row.id)
+            if (!exists) return prev
+            return {
+              ...prev,
+              transactions: prev.transactions.map((t) =>
+                t.id === row.id
+                  ? {
+                      ...t,
+                      status: row.status ?? t.status,
+                      fulfillmentStage: row.fulfillment_stage ?? t.fulfillmentStage,
+                      courier: row.courier ?? t.courier,
+                      trackingNumber: row.tracking_number ?? t.trackingNumber,
+                      shippedAt: row.shipped_at ?? t.shippedAt,
+                      deliveredAt: row.delivered_at ?? t.deliveredAt,
+                      trackingStage: row.tracking_stage ?? t.trackingStage,
+                    }
+                  : t,
+              ),
+            }
+          })
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "order_status_history" },
+        (payload) => {
+          const h = payload.new
+          if (!h?.id || !h?.transaction_id) return
+          setData((prev) => {
+            if (!prev) return prev
+            const belongs = (prev.transactions || []).some((t) => t.id === h.transaction_id)
+            if (!belongs) return prev
+            const already = (prev.orderStatusHistory || []).some((x) => x.id === h.id)
+            if (already) return prev
+            const mapped = {
+              id: h.id,
+              organizationId: h.organization_id,
+              transactionId: h.transaction_id,
+              status: h.status,
+              changedByStaffId: h.changed_by_staff_id,
+              changedByRole: h.changed_by_role,
+              date: h.date,
+              note: h.note || "",
+            }
+            return {
+              ...prev,
+              orderStatusHistory: [mapped, ...(prev.orderStatusHistory || [])],
+            }
+          })
+        },
+      )
+      .subscribe((status) => {
+        subscribed = status === "SUBSCRIBED"
+      })
+
+    pollTimer = setInterval(async () => {
+      if (subscribed || document.visibilityState !== "visible") return
+      try {
+        await db.ensureOrderDataLoaded(current.organizationId, current.role)
+        const [txs, hist] = await Promise.all([
+          db.list("transactions"),
+          db.list("orderStatusHistory"),
+        ])
+        setData((prev) => (prev ? { ...prev, transactions: txs, orderStatusHistory: hist } : prev))
+      } catch (_) {}
+    }, 5000)
+
+    return () => {
+      if (pollTimer) clearInterval(pollTimer)
+      supabase.removeChannel(channel)
+    }
+  }, [current?.id, current?.role, current?.organizationId])
+
   if (loadError)
     return (
       <div className="empty">
@@ -5248,7 +5344,8 @@ function OrderDetail({ transaction, close }) {
   const next = {
     Placed: "Packed",
     Packed: "Shipped",
-    Shipped: "Delivered",
+    Shipped: "Out for Delivery",
+    "Out for Delivery": "Delivered",
   }[stage]
   const allowedCancel = ["Placed", "Packed"].includes(stage)
   const confirm = async (e) => {
@@ -5271,18 +5368,6 @@ function OrderDetail({ transaction, close }) {
       setAction("")
       setReason("")
     }
-  }
-  const simulate = async () => {
-    if (adminOrderLabel(t) !== "Shipped") return
-    let nextStage = Math.min(4, (t.trackingStage || 2) + 1)
-    if (nextStage === 4) {
-      setAction("Delivered")
-      return
-    }
-    await run(
-      () => db.update("transactions", t.id, { trackingStage: nextStage }),
-      "Courier update simulated.",
-    )
   }
   return (
     <>
@@ -5413,11 +5498,6 @@ function OrderDetail({ transaction, close }) {
                 </div>
               ))
             })()}
-            {t.status === "Shipped" && (
-              <button className="btn small" onClick={simulate}>
-                Simulate courier update
-              </button>
-            )}
           </>
         )}
         <h3 style={{ marginTop: 24 }}>Status history</h3>
@@ -11842,49 +11922,77 @@ function MyOrders() {
           </div>
         </Modal>
       )}
-      {detail && (
-        <Modal title="Track your order" onClose={() => setDetail(null)}>
-          <p>
-            Order #{detail.id.slice(0, 8)} ·{" "}
-            <Status
-              value={data.transactions.find((t) => t.id === detail.id)?.status}
-            />
-          </p>
-          <p className="muted">
-            Courier: {detail.courier || "Pending"}
-            <br />
-            Tracking number:{" "}
-            {data.transactions.find((t) => t.id === detail.id)
-              ?.trackingNumber || "Generated when shipped"}
-          </p>
-          <div className="divider" />
-          {[
-            "Order Placed",
-            "Processing",
-            "Shipped",
-            "Out for Delivery",
-            "Delivered",
-          ].map((step, i) => {
-            let t = data.transactions.find((x) => x.id === detail.id)
-            return (
-              <div
-                className="progress-line"
-                style={{ opacity: i <= (t.trackingStage || 0) ? 1 : 0.35 }}
-              >
-                <strong>{step}</strong>
+      {detail && (() => {
+        const liveTx = data.transactions.find((t) => t.id === detail.id) || detail
+        const unifiedStage = adminOrderLabel(liveTx)
+        const txHistory = (data.orderStatusHistory || [])
+          .filter((h) => h.transactionId === detail.id)
+          .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+        const stageSteps = [
+          { key: "Placed", label: "Order Placed" },
+          { key: "Packed", label: "Packed" },
+          { key: "Shipped", label: "Shipped" },
+          { key: "Out for Delivery", label: "Out for Delivery" },
+          { key: "Delivered", label: "Delivered" },
+        ]
+        const stageIdx = stageSteps.findIndex((s) => s.key === unifiedStage)
+        const isTerminalEnd = unifiedStage === "Cancelled" || unifiedStage === "Refunded"
+        return (
+          <Modal title="Track your order" onClose={() => setDetail(null)}>
+            <p>
+              Order #{detail.id.slice(0, 8)} ·{" "}
+              <Status value={unifiedStage} />
+            </p>
+            <p className="muted">
+              Courier: {liveTx.courier || "Pending"}
+              <br />
+              Tracking number:{" "}
+              {liveTx.trackingNumber || "Generated when shipped"}
+            </p>
+            <div className="divider" />
+            {isTerminalEnd ? (
+              <div className="progress-line" style={{ borderColor: "#C94A3D" }}>
+                <strong style={{ color: "#C94A3D" }}>{unifiedStage}</strong>
               </div>
-            )
-          })}
-          <h3>Status updates</h3>
-          {data.orderStatusHistory
-            .filter((h) => h.transactionId === detail.id)
-            .map((h) => (
-              <p className="muted">
-                {datetime(h.date)} · {h.status} · {roleLabel(h.changedByRole)}
-              </p>
-            ))}
-        </Modal>
-      )}
+            ) : (
+              stageSteps.map((step, i) => {
+                const histEntry = txHistory.find((h) => h.status === step.key)
+                const isDone = Boolean(histEntry) || (stageIdx >= 0 && i <= stageIdx)
+                const isCurrent = stageIdx === i
+                return (
+                  <div
+                    key={step.key}
+                    className="progress-line"
+                    style={{
+                      opacity: isDone ? 1 : 0.35,
+                      borderColor: isDone ? "#D9822B" : "#36363a",
+                    }}
+                  >
+                    <strong style={{ color: isCurrent ? "#D9822B" : isDone ? "#fff" : undefined }}>
+                      {step.label}
+                    </strong>
+                    {histEntry?.date && (
+                      <div className="muted" style={{ fontSize: 11 }}>
+                        {datetime(histEntry.date)}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
+            <h3 style={{ marginTop: 18 }}>Status updates</h3>
+            {txHistory.length === 0 ? (
+              <p className="muted">No status updates yet.</p>
+            ) : (
+              txHistory.map((h) => (
+                <p key={h.id} className="muted">
+                  {datetime(h.date)} · {h.status} · {roleLabel(h.changedByRole)}
+                </p>
+              ))
+            )}
+          </Modal>
+        )
+      })()}
       {receipt && (
         <ReceiptView
           transaction={receipt}

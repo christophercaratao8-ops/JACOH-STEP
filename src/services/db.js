@@ -944,7 +944,7 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
     await loadOrderData(current.organization_id || activeOrgId)
     return cancelled
   }
-  if (["Packed", "Shipped", "Delivered"].includes(action)) {
+  if (["Packed", "Shipped", "Out for Delivery", "Delivered"].includes(action)) {
     return advanceOrderStage(transactionId, action, courier || null, null)
   }
   const nextStatus = allowedNext[current.status]
