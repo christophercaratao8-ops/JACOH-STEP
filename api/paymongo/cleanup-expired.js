@@ -16,8 +16,12 @@ export default async function handler(req, res) {
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
   const paymongoSecret = process.env.PAYMONGO_SECRET_KEY
-  if (!supabaseUrl || !serviceRoleKey || !paymongoSecret) {
-    return res.status(500).json({ error: "Server configuration missing." })
+  const missing = []
+  if (!supabaseUrl) missing.push("SUPABASE_URL")
+  if (!serviceRoleKey) missing.push("SUPABASE_SERVICE_ROLE_KEY")
+  if (!paymongoSecret) missing.push("PAYMONGO_SECRET_KEY")
+  if (missing.length) {
+    return res.status(500).json({ error: `Server configuration missing. Missing: ${missing.join(", ")}` })
   }
 
   const adminClient = createClient(supabaseUrl, serviceRoleKey)

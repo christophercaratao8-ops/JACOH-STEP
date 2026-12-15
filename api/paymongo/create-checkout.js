@@ -10,8 +10,13 @@ export default async function handler(req, res) {
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
   const paymongoSecret = process.env.PAYMONGO_SECRET_KEY
 
-  if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey || !paymongoSecret) {
-    return res.status(500).json({ error: "Server payment configuration missing." })
+  const missing = []
+  if (!supabaseUrl) missing.push("SUPABASE_URL")
+  if (!supabaseAnonKey) missing.push("SUPABASE_ANON_KEY")
+  if (!serviceRoleKey) missing.push("SUPABASE_SERVICE_ROLE_KEY")
+  if (!paymongoSecret) missing.push("PAYMONGO_SECRET_KEY")
+  if (missing.length) {
+    return res.status(500).json({ error: `Server payment configuration missing. Missing: ${missing.join(", ")}` })
   }
 
   const authHeader = req.headers.authorization || ""

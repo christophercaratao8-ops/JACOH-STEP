@@ -47,8 +47,12 @@ export default async function handler(req, res) {
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
   const webhookSecret = process.env.PAYMONGO_WEBHOOK_SECRET
 
-  if (!supabaseUrl || !serviceRoleKey || !webhookSecret) {
-    return res.status(500).json({ error: "Webhook configuration missing." })
+  const missing = []
+  if (!supabaseUrl) missing.push("SUPABASE_URL")
+  if (!serviceRoleKey) missing.push("SUPABASE_SERVICE_ROLE_KEY")
+  if (!webhookSecret) missing.push("PAYMONGO_WEBHOOK_SECRET")
+  if (missing.length) {
+    return res.status(500).json({ error: `Webhook configuration missing. Missing: ${missing.join(", ")}` })
   }
 
   const rawBody = await readRawBody(req)
