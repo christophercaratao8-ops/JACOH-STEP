@@ -34,7 +34,7 @@ export default async function handler(req, res) {
 
   const { data: tx, error: txErr } = await userClient
     .from("transactions")
-    .select("id, paymongo_checkout_id, status, payment_status")
+    .select("id, paymongo_checkout_id, status, fulfillment_stage, payment_status")
     .eq("id", transactionId)
     .single()
 
@@ -44,6 +44,9 @@ export default async function handler(req, res) {
   }
   if (tx.status === "Cancelled" || tx.status === "Refunded") {
     return res.status(400).json({ error: "This order is already cancelled." })
+  }
+  if (["Shipped", "Out for Delivery", "Delivered"].includes(tx.fulfillment_stage)) {
+    return res.status(400).json({ error: "Orders that are already shipped or out for delivery cannot be cancelled." })
   }
 
   if (tx.paymongo_checkout_id) {
