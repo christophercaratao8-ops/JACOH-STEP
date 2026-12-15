@@ -37,16 +37,33 @@ export default async function handler(req, res) {
   if (tx.payment_status === "paid") {
     return res.status(400).json({ error: "Paid orders cannot be cancelled here." })
   }
+  if (tx.status === "Cancelled" || tx.status === "Refunded") {
+    return res.status(400).json({ error: "This order is already cancelled." })
+  }
 
   if (tx.paymongo_checkout_id) {
+    const authBasic = `Basic ${Buffer.from(`${paymongoSecret}:`).toString("base64")}`
+    const getResp = await fetch(
+      `https://api.paymongo.com/v1/checkout_sessions/${tx.paymongo_checkout_id}`,
+      { headers: { Authorization: authBasic } },
+    ).catch(() => null)
+
+    if (getResp?.ok) {
+      const getJson = await getResp.json().catch(() => null)
+      const payments = getJson?.data?.attributes?.payments || []
+      const hasPaidOrProcessing = payments.some((p) =>
+        ["paid", "processing", "awaiting_next_action"].includes(p?.attributes?.status),
+      )
+      if (hasPaidOrProcessing) {
+        return res.status(400).json({
+          error: "Payment is already processing or completed for this order.",
+        })
+      }
+    }
+
     await fetch(
       `https://api.paymongo.com/v1/checkout_sessions/${tx.paymongo_checkout_id}/expire`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Basic ${Buffer.from(`${paymongoSecret}:`).toString("base64")}`,
-        },
-      },
+      { method: "POST", headers: { Authorization: authBasic } },
     ).catch(() => null)
   }
 

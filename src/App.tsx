@@ -11240,7 +11240,7 @@ function Checkout() {
     if (payment !== "Cash on Delivery") {
       const pmRes = await run(async () => {
         return db.createPaymongoCheckout({
-          organizationId: org.id,
+          organizationId: data.organization?.[0]?.id,
           items: selected.map((c) => ({ variantId: c.variantId, qty: c.qty })),
           paymentMethod: payment,
           courier,
@@ -11500,7 +11500,7 @@ function Checkout() {
               04 / Payment method
             </h3>
             <p className="muted" style={{ fontSize: 12 }}>
-              Simulated payment — no real charge will be made.
+              You will be redirected to PayMongo Hosted Checkout to complete your payment.
             </p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {settings.paymentMethods

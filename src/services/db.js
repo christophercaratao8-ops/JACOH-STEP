@@ -947,8 +947,8 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
           },
           body: JSON.stringify({ transactionId, reason: reason || "" }),
         })
-        const json = await resp.json()
-        if (!resp.ok) throw new Error(json.error || "Could not cancel order.")
+        const json = await resp.json().catch(() => ({}))
+        if (!resp.ok) throw new Error(json.error || resp.statusText || "Could not cancel order.")
         await loadOrderData(current.organization_id || activeOrgId)
         return json.cancelled
       }

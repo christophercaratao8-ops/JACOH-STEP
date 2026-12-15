@@ -114,6 +114,12 @@ export default async function handler(req, res) {
 
     const pmJson = await pmResp.json()
     if (!pmResp.ok || !pmJson?.data?.attributes?.checkout_url) {
+      if (!body.transactionId && tx?.id) {
+        await adminClient.rpc("cancel_order", {
+          p_transaction_id: tx.id,
+          p_reason: "PayMongo checkout session creation failed",
+        }).catch(() => null)
+      }
       const msg = pmJson?.errors?.[0]?.detail || "Failed to create PayMongo checkout session."
       return res.status(502).json({ error: msg })
     }
