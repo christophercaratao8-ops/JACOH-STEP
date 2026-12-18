@@ -8849,7 +8849,7 @@ function MyInquiries() {
   )
 }
 function Profile() {
-  const { user, run, data } = useApp()
+  const { user, run, data, refresh } = useApp()
   const [form, setForm] = useState({ ...user })
   const [pass, setPass] = useState({ old: "", next: "", confirm: "" })
   const table = user.role === "customer" ? "customers" : "staff"
@@ -8900,13 +8900,13 @@ function Profile() {
                     city: form.city || "",
                     province: form.province || "",
                   })
+                  await refresh()
                 } else {
-                  await db.update(table, user.id, {
-                    phone: form.phone || "",
-                    email: form.email,
+                  const updatedUser = await db.saveStaffProfile({
                     name: form.name,
-                    photo: form.photo || "",
+                    phone: form.phone || "",
                   })
+                  await refresh(false, updatedUser)
                 }
                 await db.log(user, "Updated profile", "Profile")
               }, "Profile updated.")
@@ -8939,15 +8939,9 @@ function Profile() {
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0]
-                      if (file)
-                        setForm({
-                          ...form,
-                          photo: URL.createObjectURL(file),
-                        })
-                    }}
+                    disabled
                   />
+                  <small className="muted">Photo upload coming soon</small>
                 </Field>
                 <Field label="Full name">
                   <input
@@ -9003,17 +8997,13 @@ function Profile() {
             onSubmit={async (e) => {
               e.preventDefault()
               await run(async () => {
-                if (db.hash(pass.old) !== user.passwordHash)
-                  throw Error("Current password is incorrect.")
                 if (pass.next !== pass.confirm)
                   throw Error("New passwords do not match.")
                 if (!/^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(pass.next))
                   throw Error(
                     "New password must have 8+ characters with a letter and a number.",
                   )
-                await db.update(table, user.id, {
-                  passwordHash: db.hash(pass.next),
-                })
+                await db.verifyAndChangePassword(user.email, pass.old, pass.next)
                 await db.log(user, "Changed password", "Profile")
               }, "Password changed.")
               setPass({ old: "", next: "", confirm: "" })
