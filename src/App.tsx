@@ -10196,7 +10196,7 @@ function Catalog() {
 function ProductDetail() {
   const { id } = useParams()
   const location = useLocation()
-  const { data, user, addCart, navigate, notify, requestAuth } = useApp()
+  const { data, user, addCart, navigate, notify, requestAuth, run } = useApp()
   const p = data.products.find((p) => p.id === id && p.status === "active")
   const [imageIndex, setImageIndex] = useState(0)
   const [size, setSize] = useSessionState(`jacoh-pdp-${id}-size`, "")
@@ -10204,6 +10204,8 @@ function ProductDetail() {
   const [qty, setQty] = useState(1)
   const [accordion, setAccordion] = useState("Description")
   const [sizeGuide, setSizeGuide] = useState(false)
+  const [reviewScore, setReviewScore] = useState(5)
+  const [reviewComment, setReviewComment] = useState("")
   const [zoomed, setZoomed] = useState(false)
   const [zoomOrigin, setZoomOrigin] = useState("50% 50%")
   const [lightboxOpen, setLightboxOpen] = useState(false)
@@ -10302,6 +10304,22 @@ function ProductDetail() {
   let sizes = sizesForProduct(p)
   let selected = variants.find((v) => v.size === +size && v.color === color)
   let reviews = data.reviews.filter((r) => r.productId === p.id)
+  const productVariantIds = new Set(variants.map((v) => v.id))
+  const hasDeliveredOrderForProduct =
+    user?.role === "customer" &&
+    data.transactions.some(
+      (t) =>
+        t.customerId === user.id &&
+        !["Cancelled", "Refunded", "Voided"].includes(t.status) &&
+        (adminOrderLabel(t) === "Delivered" ||
+          ["Delivered", "Completed"].includes(t.status)) &&
+        data.transactionItems.some(
+          (it) => it.transactionId === t.id && productVariantIds.has(it.variantId),
+        ),
+    )
+  const hasReviewedProduct =
+    user?.role === "customer" &&
+    reviews.some((r) => r.customerId === user.id)
   const averageRating = reviews.length
     ? reviews.reduce((total, review) => total + review.rating, 0) /
       reviews.length
@@ -10935,51 +10953,130 @@ function ProductDetail() {
                       <dt>Colors</dt>
                       <dd>{shades.join(", ")}</dd>
                     </dl>
-                  ) : reviews.length ? (
-                    <div className="product-reviews">
-                      <div className="review-summary">
-                        <strong>{averageRating.toFixed(1)}</strong>
-                        <span className="amber">
-                          {"★".repeat(Math.round(averageRating))}
-                          {"☆".repeat(5 - Math.round(averageRating))}
-                        </span>
-                        <span>
-                          {reviews.length}{" "}
-                          {reviews.length === 1 ? "review" : "reviews"}
-                        </span>
-                      </div>
-                      {reviews.map((review) => {
-                        const reviewer =
-                          customerName(
-                            data.customers.find(
-                              (customer) => customer.id === review.customerId,
-                            ),
-                          ) || "Customer"
-                        return (
-                          <div className="product-review" key={review.id}>
-                            <div className="product-review-head">
-                              <span className="amber">
-                                {"★".repeat(review.rating)}
-                                {"☆".repeat(5 - review.rating)}
-                              </span>
-                              <span className="badge verified">
-                                Verified purchase
-                              </span>
-                            </div>
-                            <strong>{reviewer}</strong>
-                            <small>{date(review.date)}</small>
-                            <p>{review.comment}</p>
-                            {review.reply && (
-                              <div className="inquiry-reply">
-                                JACOH STEP: {review.reply}
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
                   ) : (
-                    "No reviews yet. Be the first to review this product."
+                    <div className="product-reviews">
+                      {reviews.length ? (
+                        <>
+                          <div className="review-summary">
+                            <strong>{averageRating.toFixed(1)}</strong>
+                            <span className="amber">
+                              {"★".repeat(Math.round(averageRating))}
+                              {"☆".repeat(5 - Math.round(averageRating))}
+                            </span>
+                            <span>
+                              {reviews.length}{" "}
+                              {reviews.length === 1 ? "review" : "reviews"}
+                            </span>
+                          </div>
+                          {reviews.map((review) => {
+                            const reviewer =
+                              customerName(
+                                data.customers.find(
+                                  (customer) => customer.id === review.customerId,
+                                ),
+                              ) || "Customer"
+                            return (
+                              <div className="product-review" key={review.id}>
+                                <div className="product-review-head">
+                                  <span className="amber">
+                                    {"★".repeat(review.rating)}
+                                    {"☆".repeat(5 - review.rating)}
+                                  </span>
+                                  <span className="badge verified">
+                                    Verified purchase
+                                  </span>
+                                </div>
+                                <strong>{reviewer}</strong>
+                                <small>{date(review.date)}</small>
+                                <p>{review.comment}</p>
+                                {review.reply && (
+                                  <div className="inquiry-reply">
+                                    JACOH STEP: {review.reply}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </>
+                      ) : (
+                        <p className="muted" style={{ marginBottom: 12 }}>
+                          No reviews yet. Be the first to review this product.
+                        </p>
+                      )}
+                      {user?.role === "customer" &&
+                      hasDeliveredOrderForProduct &&
+                      !hasReviewedProduct ? (
+                        <form
+                          className="card"
+                          style={{ padding: 16, marginTop: 14 }}
+                          onSubmit={async (e) => {
+                            e.preventDefault()
+                            const res = await run(async () => {
+                              if (
+                                data.reviews.some(
+                                  (r) =>
+                                    r.customerId === user.id &&
+                                    r.productId === p.id,
+                                )
+                              ) {
+                                throw Error("You already reviewed this product.")
+                              }
+                              await db.add("reviews", {
+                                productId: p.id,
+                                customerId: user.id,
+                                rating: reviewScore,
+                                comment: reviewComment.trim(),
+                                date: new Date().toISOString(),
+                                reply: "",
+                                repliedByStaffId: null,
+                                repliedAt: null,
+                              })
+                              await db.log(user, "Reviewed a product", "Feedback")
+                              return true
+                            }, "Review submitted.")
+                            if (res) {
+                              setReviewScore(5)
+                              setReviewComment("")
+                            }
+                          }}
+                        >
+                          <strong style={{ display: "block", marginBottom: 8 }}>
+                            Write a review
+                          </strong>
+                          <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                style={{
+                                  background: "none",
+                                  border: 0,
+                                  color: n <= reviewScore ? "#D9822B" : "#555",
+                                  padding: 0,
+                                }}
+                                onClick={() => setReviewScore(n)}
+                                aria-label={`Rate ${n} stars`}
+                              >
+                                <Star size={18} fill={n <= reviewScore ? "#D9822B" : "none"} />
+                              </button>
+                            ))}
+                          </div>
+                          <textarea
+                            placeholder="Share your thoughts (optional)"
+                            value={reviewComment}
+                            onChange={(e) => setReviewComment(e.target.value)}
+                            style={{ width: "100%", minHeight: 72, marginBottom: 10 }}
+                          />
+                          <button className="btn small primary" type="submit">
+                            Submit review
+                          </button>
+                        </form>
+                      ) : !hasReviewedProduct ? (
+                        <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+                          Only customers who received this item can review it.
+                        </p>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               )}
@@ -11836,7 +11933,9 @@ function MyOrders() {
               <button className="btn small" onClick={() => buyAgain(t)}>
                 <RotateCcw size={14} /> Buy again
               </button>
-              {t.status === "Delivered" && (
+              {!["Cancelled", "Refunded", "Voided"].includes(t.status) &&
+                (adminOrderLabel(t) === "Delivered" ||
+                  ["Delivered", "Completed"].includes(t.status)) && (
                 <button
                   className="btn small"
                   onClick={() => {
