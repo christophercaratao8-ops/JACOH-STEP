@@ -33,6 +33,10 @@ export function AuthPopup({ mode, onSwitchMode, onClose, app, Logo }: any) {
   const [suShowPass, setSuShowPass] = useState(false)
   const [suShowConfirm, setSuShowConfirm] = useState(false)
   const [suTerms, setSuTerms] = useState(false)
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState("")
+  const [resending, setResending] = useState(false)
+  const [resendMsg, setResendMsg] = useState("")
+  const [resendErr, setResendErr] = useState("")
 
   useEffect(() => {
     const prev = document.body.style.overflow
@@ -122,6 +126,50 @@ export function AuthPopup({ mode, onSwitchMode, onClose, app, Logo }: any) {
                 <button type="button" onClick={goShop} className="muted" style={{ background: "none", border: 0, textDecoration: "underline" }}>Continue as guest</button>
               </div>
             </>
+          ) : pendingConfirmEmail ? (
+            <div style={{ textAlign: "center", display: "flex", flexDirection: "column", gap: 12, padding: "12px 0" }}>
+              <h3 className="display" style={{ fontSize: 26, margin: 0 }}>CHECK YOUR EMAIL TO CONFIRM YOUR ACCOUNT</h3>
+              <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                We sent a confirmation link to <strong style={{ color: "#fff" }}>{pendingConfirmEmail}</strong>. Click the link in your email to activate your account.
+              </p>
+              {resendErr && <div className="badge danger" style={{ width: "100%", justifyContent: "center", padding: 8 }}>{resendErr}</div>}
+              {resendMsg && <div className="badge" style={{ width: "100%", justifyContent: "center", padding: 8, background: "#8FA05A", color: "#10120b" }}>{resendMsg}</div>}
+              <button
+                type="button"
+                className="btn primary"
+                disabled={resending}
+                onClick={async () => {
+                  setResending(true)
+                  setResendErr("")
+                  setResendMsg("")
+                  try {
+                    const { resendSignupConfirmation } = await import("./services/db")
+                    await resendSignupConfirmation(pendingConfirmEmail)
+                    setResendMsg("Confirmation email resent.")
+                  } catch (err: any) {
+                    setResendErr(err?.message || "Could not resend confirmation email.")
+                  } finally {
+                    setResending(false)
+                  }
+                }}
+              >
+                {resending ? "Sending..." : "Resend confirmation email"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingConfirmEmail("")
+                  setResendMsg("")
+                  setResendErr("")
+                  setLoginErr("")
+                  onSwitchMode("login")
+                }}
+                className="text-link"
+                style={{ fontSize: 12 }}
+              >
+                Back to log in
+              </button>
+            </div>
           ) : (
             <>
               <div style={{ textAlign: "center", marginBottom: 16 }}>
@@ -138,7 +186,13 @@ export function AuthPopup({ mode, onSwitchMode, onClose, app, Logo }: any) {
                   setLoggingIn(true)
                   try {
                     const { signup } = await import("./services/db")
-                    await signup("customer", { firstName: suFirst.trim(), lastName: suLast.trim(), email: suEmail.trim(), password: suPass })
+                    const res: any = await signup("customer", { firstName: suFirst.trim(), lastName: suLast.trim(), email: suEmail.trim(), password: suPass })
+                    if (res?.needsConfirmation) {
+                      setPendingConfirmEmail(res.email || suEmail.trim())
+                      setResendMsg("")
+                      setResendErr("")
+                      return
+                    }
                     await signIn(suEmail.trim(), suPass)
                     onClose(true)
                   } catch (err: any) {
@@ -237,6 +291,10 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
   const [suShowPass, setSuShowPass] = useState(false)
   const [suShowConfirm, setSuShowConfirm] = useState(false)
   const [suTerms, setSuTerms] = useState(false)
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState("")
+  const [resending, setResending] = useState(false)
+  const [resendMsg, setResendMsg] = useState("")
+  const [resendErr, setResendErr] = useState("")
 
   useEffect(() => {
     if (!loginOpen) return
@@ -833,7 +891,51 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
                 const allRulesMet = rules.every(([, ok]) => ok)
                 const passwordsMatch = suPass.length > 0 && suPass === suConfirm
                 const canSubmit = suFirst.trim() && suLast.trim() && suEmail.trim() && allRulesMet && passwordsMatch && suTerms && !loggingIn
-                return (
+                return pendingConfirmEmail ? (
+                  <div style={{ textAlign: "center", display: "flex", flexDirection: "column", gap: 12, padding: "12px 0" }}>
+                    <h3 className="display" style={{ fontSize: 26, margin: 0 }}>CHECK YOUR EMAIL TO CONFIRM YOUR ACCOUNT</h3>
+                    <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+                      We sent a confirmation link to <strong style={{ color: "#fff" }}>{pendingConfirmEmail}</strong>. Click the link in your email to activate your account.
+                    </p>
+                    {resendErr && <div className="badge danger" style={{ width: "100%", justifyContent: "center", padding: 8 }}>{resendErr}</div>}
+                    {resendMsg && <div className="badge" style={{ width: "100%", justifyContent: "center", padding: 8, background: "#8FA05A", color: "#10120b" }}>{resendMsg}</div>}
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={resending}
+                      onClick={async () => {
+                        setResending(true)
+                        setResendErr("")
+                        setResendMsg("")
+                        try {
+                          const { resendSignupConfirmation } = await import("./services/db")
+                          await resendSignupConfirmation(pendingConfirmEmail)
+                          setResendMsg("Confirmation email resent.")
+                        } catch (err: any) {
+                          setResendErr(err?.message || "Could not resend confirmation email.")
+                        } finally {
+                          setResending(false)
+                        }
+                      }}
+                    >
+                      {resending ? "Sending..." : "Resend confirmation email"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingConfirmEmail("")
+                        setResendMsg("")
+                        setResendErr("")
+                        setLoginErr("")
+                        setAuthMode("login")
+                      }}
+                      className="text-link"
+                      style={{ fontSize: 12 }}
+                    >
+                      Back to log in
+                    </button>
+                  </div>
+                ) : (
                   <>
                     <div style={{ textAlign: "center", marginBottom: 16 }}>
                       <h3 className="display" style={{ fontSize: 28, margin: 0 }}>CREATE ACCOUNT</h3>
@@ -849,7 +951,13 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
                         setLoggingIn(true)
                         try {
                           const { signup } = await import("./services/db")
-                          await signup("customer", { firstName: suFirst.trim(), lastName: suLast.trim(), email: suEmail.trim(), password: suPass })
+                          const res: any = await signup("customer", { firstName: suFirst.trim(), lastName: suLast.trim(), email: suEmail.trim(), password: suPass })
+                          if (res?.needsConfirmation) {
+                            setPendingConfirmEmail(res.email || suEmail.trim())
+                            setResendMsg("")
+                            setResendErr("")
+                            return
+                          }
                           await signIn(suEmail.trim(), suPass)
                           setLoginOpen(false)
                         } catch (err: any) {
