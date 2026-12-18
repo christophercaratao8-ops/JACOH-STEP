@@ -1828,6 +1828,22 @@ export async function saveStaffProfile({ name, phone, avatarUrl }) {
   }
 }
 
+export async function manageStaff(staffId, action, payload = {}) {
+  const { data, error } = await supabase.rpc("owner_manage_staff", {
+    p_staff_id: staffId,
+    p_action: action,
+    p_name: payload.name || null,
+    p_phone: payload.phone ?? null,
+    p_role: payload.role || null,
+  })
+  if (error) throw new Error(error.message || "Could not update staff.")
+  const orgId = data?.organization_id || (await ensureOrgId())
+  if (orgId) {
+    await loadOrderData(orgId, "owner")
+  }
+  return data
+}
+
 export async function createPaymongoCheckout(payload) {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session?.access_token) throw new Error("Please log in to continue.")

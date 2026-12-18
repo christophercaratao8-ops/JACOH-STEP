@@ -8283,16 +8283,27 @@ function UsersPage() {
       )
     }
   }
-  const changeStatus = (member) => {
+  const changeStatus = async (member) => {
     if (member.id === user.id)
       return notify("You cannot change your own account.")
-    run(
-      () =>
-        db.update("staff", member.id, {
-          status: member.status === "active" ? "deactivated" : "active",
-        }),
-      "Staff status updated.",
+    const isActive = member.status === "active"
+    if (
+      isActive &&
+      !window.confirm(`Deactivate ${member.name}? They will no longer be able to log in.`)
+    ) {
+      return
+    }
+    const res = await run(
+      () => db.manageStaff(member.id, "toggle_status"),
+      isActive ? "Staff deactivated." : "Staff activated.",
     )
+    if (res) {
+      await db.log(
+        user,
+        `${isActive ? "Deactivated" : "Activated"} staff ${member.name}`,
+        "Users",
+      )
+    }
   }
   const cancel = (member) =>
     run(
@@ -8394,17 +8405,16 @@ function UsersPage() {
                           Preview password link
                         </button>
                       </>
-                    ) : (
+                    ) : member.id !== user.id ? (
                       <button
-                        className="btn small"
-                        disabled={member.id === user.id}
+                        className={`btn small ${member.status === "active" ? "danger" : ""}`}
                         onClick={() => changeStatus(member)}
                       >
                         {member.status === "active"
                           ? "Deactivate"
-                          : "Reactivate"}
+                          : "Activate"}
                       </button>
-                    )}
+                    ) : null}
                   </div>
                 </td>
               </tr>
@@ -8422,16 +8432,19 @@ function UsersPage() {
               editing.id
                 ? async (e) => {
                     e.preventDefault()
-                    await run(
+                    const res = await run(
                       () =>
-                        db.update("staff", editing.id, {
+                        db.manageStaff(editing.id, "update", {
                           name: form.name,
-                          email: form.email,
                           phone: form.phone,
+                          role: editing.id !== user.id ? form.role : undefined,
                         }),
                       "Staff updated.",
                     )
-                    setEditing(null)
+                    if (res) {
+                      await db.log(user, `Updated staff ${form.name}`, "Users")
+                      setEditing(null)
+                    }
                   }
                 : save
             }
@@ -8445,18 +8458,31 @@ function UsersPage() {
                 <input
                   required
                   type={key === "email" ? "email" : "text"}
+                  disabled={Boolean(editing.id) && key === "email"}
                   value={form[key] || ""}
                   onChange={(e) => setForm({ ...form, [key]: e.target.value })}
                 />
               </Field>
             ))}
-            <div className="fixed-role">
-              <strong>Role: Staff</strong>
-              <span className="muted">
-                Can handle sales and orders. View-only access to products and
-                inventory.
-              </span>
-            </div>
+            {editing.id && editing.id !== user.id ? (
+              <Field label="Role">
+                <select
+                  value={form.role || "staff"}
+                  onChange={(e) => setForm({ ...form, role: e.target.value })}
+                >
+                  <option value="staff">Staff</option>
+                  <option value="owner">Owner</option>
+                </select>
+              </Field>
+            ) : (
+              <div className="fixed-role">
+                <strong>Role: {editing.id ? roleLabel(form.role || "staff") : "Staff"}</strong>
+                <span className="muted">
+                  Can handle sales and orders. View-only access to products and
+                  inventory.
+                </span>
+              </div>
+            )}
             <button className="btn primary modal-submit">
               {editing.id ? "Save changes" : "Add staff"}
             </button>
