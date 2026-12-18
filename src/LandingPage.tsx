@@ -465,8 +465,17 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
                       className="card"
                       style={{ position: "absolute", right: 0, top: "100%", marginTop: 8, width: 180, padding: 8, zIndex: 70, display: "flex", flexDirection: "column", gap: 4 }}
                     >
-                      <Link to="/account" onClick={() => setAccountOpen(false)} className="btn small ghost" style={{ justifyContent: "flex-start" }}>My Account</Link>
-                      <Link to="/orders" onClick={() => setAccountOpen(false)} className="btn small ghost" style={{ justifyContent: "flex-start" }}>My Orders</Link>
+                      {["owner", "staff", "super_admin"].includes(user.role) ? (
+                        <>
+                          <Link to="/admin/dashboard" onClick={() => setAccountOpen(false)} className="btn small ghost" style={{ justifyContent: "flex-start" }}>Go to Dashboard</Link>
+                          <Link to="/staff/profile" onClick={() => setAccountOpen(false)} className="btn small ghost" style={{ justifyContent: "flex-start" }}>My Account</Link>
+                        </>
+                      ) : (
+                        <>
+                          <Link to="/account" onClick={() => setAccountOpen(false)} className="btn small ghost" style={{ justifyContent: "flex-start" }}>My Account</Link>
+                          <Link to="/orders" onClick={() => setAccountOpen(false)} className="btn small ghost" style={{ justifyContent: "flex-start" }}>My Orders</Link>
+                        </>
+                      )}
                       <button type="button" onClick={() => { setAccountOpen(false); app.logout?.() }} className="btn small ghost danger" style={{ justifyContent: "flex-start" }}>Log out</button>
                     </div>
                   )}
