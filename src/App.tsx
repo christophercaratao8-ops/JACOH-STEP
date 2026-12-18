@@ -4424,14 +4424,34 @@ function Customers() {
     isWalkIn: true,
     status: "active",
   })
-  const rows = data.customers.filter(
-    (c) =>
-      (customerName(c) + " " + (c.email || ""))
-        .toLowerCase()
-        .includes(search.toLowerCase()) &&
-      (!status || c.status === status) &&
-      (!type || (c.type || (c.isWalkIn ? "Walk-in" : "Registered")) === type),
-  )
+  const customerStats = (c) => {
+    const orders = data.transactions.filter(
+      (t) =>
+        t.customerId === c.id &&
+        !String(t.recordNumber || "").startsWith("SEED-"),
+    )
+    return {
+      orders,
+      total: orders
+        .filter((t) => ["Completed", "Delivered"].includes(t.status))
+        .reduce((sum, t) => sum + t.total, 0),
+      last: orders.sort((a, b) => new Date(b.date) - new Date(a.date))[0],
+    }
+  }
+  const rows = data.customers
+    .filter(
+      (c) =>
+        (customerName(c) + " " + (c.email || ""))
+          .toLowerCase()
+          .includes(search.toLowerCase()) &&
+        (!status || c.status === status) &&
+        (!type || (c.type || (c.isWalkIn ? "Walk-in" : "Registered")) === type),
+    )
+    .sort((a, b) => {
+      const aTs = new Date(customerStats(a).last?.date || a.createdAt || 0).getTime()
+      const bTs = new Date(customerStats(b).last?.date || b.createdAt || 0).getTime()
+      return bTs - aTs
+    })
   const open = () => {
     setForm({
       firstName: "",
@@ -4454,21 +4474,6 @@ function Customers() {
       "Customer saved.",
     )
     if (result) setEditing(false)
-  }
-  const customerStats = (c) => {
-    const orders = data.transactions.filter(
-      (t) =>
-        t.customerId === c.id &&
-        !t.isTest &&
-        !String(t.recordNumber || "").startsWith("SEED-"),
-    )
-    return {
-      orders,
-      total: orders
-        .filter((t) => ["Completed", "Delivered"].includes(t.status))
-        .reduce((sum, t) => sum + t.total, 0),
-      last: orders.sort((a, b) => new Date(b.date) - new Date(a.date))[0],
-    }
   }
   return (
     <>
