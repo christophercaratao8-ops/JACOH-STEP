@@ -17,6 +17,7 @@ import {
   useNavigate,
   useLocation,
   useParams,
+  useSearchParams,
 } from "react-router-dom"
 import {
   LayoutDashboard,
@@ -8726,12 +8727,25 @@ function Activity() {
 function MyInquiries() {
   const { data, user, run } = useApp()
   const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
   const params = new URLSearchParams(location.search)
   const productId = params.get("productId") || ""
   const [showForm, setShowForm] = useSessionState(
     "jacoh-draft-inquiry-open",
     params.get("ask") === "1" || !!productId,
   )
+  const clearInquiryParams = () => {
+    if (searchParams.has("ask") || searchParams.has("productId")) {
+      const next = new URLSearchParams(searchParams)
+      next.delete("ask")
+      next.delete("productId")
+      setSearchParams(next, { replace: true })
+    }
+  }
+  const closeForm = () => {
+    setShowForm(false)
+    clearInquiryParams()
+  }
   const [form, setForm] = useSessionState("jacoh-draft-inquiry", {
     subject: productId ? "Product question" : "Sizing help",
     orderId: "",
@@ -8767,7 +8781,7 @@ function MyInquiries() {
         productId: "",
         message: "",
       })
-      setShowForm(false)
+      closeForm()
     }
   }
   return (
@@ -8782,7 +8796,7 @@ function MyInquiries() {
         description="Ask about sizing, delivery, products, or an existing order."
         action={
           <button className="btn primary" onClick={() => setShowForm(true)}>
-            <Send size={15} /> Contact us
+            <Send size={15} /> New inquiry
           </button>
         }
       />
@@ -8822,8 +8836,8 @@ function MyInquiries() {
       </div>
       {showForm && (
         <Modal
-          title="Contact us / Ask a question"
-          onClose={() => setShowForm(false)}
+          title="New inquiry / Ask a question"
+          onClose={closeForm}
         >
           <form onSubmit={submit}>
             <Field label="Subject">
@@ -9481,7 +9495,6 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
                         [
                           ["My Orders", "orders"],
                           ["My Inquiries", "inquiries"],
-                          ["Contact us", "inquiries?ask=1"],
                           ["Profile", "profile"],
                         ].map(([label, path]) => (
                         <Link
