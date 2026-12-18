@@ -5821,7 +5821,13 @@ function Sales() {
         (!payment || transaction.paymentMethod === payment)
       )
     })
-    .sort((a, b) => new Date(b.date) - new Date(a.date))
+    .sort((a, b) => {
+      const dDiff = new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime()
+      if (dDiff !== 0) return dDiff
+      const cDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      if (cDiff !== 0) return cDiff
+      return String(b.recordNumber || "").localeCompare(String(a.recordNumber || ""))
+    })
   const itemCount = (transaction) =>
     data.transactionItems
       .filter((item) => item.transactionId === transaction.id)

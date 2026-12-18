@@ -619,6 +619,7 @@ async function loadOrderData(orgId, role = "") {
     walkInName: t.walk_in_name || "",
     staffId: t.staff_id || null,
     date: t.date || t.created_at,
+    createdAt: t.created_at || t.date || null,
     subtotal: Number(t.subtotal || 0),
     discount: Number(t.discount || 0),
     shippingFee: Number(t.shipping_fee || 0),
