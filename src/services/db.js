@@ -1728,6 +1728,52 @@ export async function changePassword(newPassword) {
   return true
 }
 
+export async function verifyAndChangePassword(email, currentPassword, newPassword) {
+  if (!email) throw new Error("Account email is missing.")
+  const { error: signInErr } = await supabase.auth.signInWithPassword({
+    email,
+    password: currentPassword,
+  })
+  if (signInErr) throw new Error("Current password is incorrect.")
+  return changePassword(newPassword)
+}
+
+export async function saveStaffProfile({ name, phone }) {
+  const { data: { user: authUser } } = await supabase.auth.getUser()
+  if (!authUser?.id) throw new Error("Not authenticated.")
+  const cleanName = String(name || "").trim()
+  const cleanPhone = String(phone || "").trim()
+  if (!cleanName) throw new Error("Full name is required.")
+
+  const { error: profErr } = await supabase
+    .from("profiles")
+    .update({ full_name: cleanName, phone: cleanPhone })
+    .eq("id", authUser.id)
+  if (profErr) throw new Error(profErr.message || "Could not update profile.")
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("role, organization_id")
+    .eq("id", authUser.id)
+    .single()
+
+  if (profile?.role === "org_owner" || profile?.role === "super_admin") {
+    const { error: staffErr } = await supabase
+      .from("staff_members")
+      .update({ name: cleanName, phone: cleanPhone })
+      .eq("profile_id", authUser.id)
+      .eq("organization_id", profile.organization_id)
+    if (staffErr) throw new Error(staffErr.message || "Could not update staff record.")
+  }
+
+  const orgId = profile?.organization_id || (await ensureOrgId())
+  if (orgId) {
+    await loadOrderData(orgId, profile?.role === "org_owner" ? "owner" : "staff")
+  }
+  const updatedUser = await buildAppUser(authUser)
+  return { ...updatedUser, name: cleanName, phone: cleanPhone }
+}
+
 export async function createPaymongoCheckout(payload) {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session?.access_token) throw new Error("Please log in to continue.")
