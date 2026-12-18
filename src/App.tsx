@@ -1379,6 +1379,7 @@ let refreshCount = 0
         <Route path="/check-email" element={<CheckEmail />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="/password-updated" element={<PasswordUpdated />} />
+        <Route path="/setup-password" element={<SetStaffPassword />} />
         <Route path="/set-password/:token" element={<SetStaffPassword />} />
         <Route
           path="/supplier-update/:token"
@@ -2241,50 +2242,100 @@ function PasswordUpdated() {
   )
 }
 function SetStaffPassword() {
-  const { data, run, notify, navigate } = useApp()
-  const { token } = useParams()
-  const member = data.staff.find(
-    (item) => item.setupToken === token && item.status === "pending-setup",
-  )
+  const { notify, navigate } = useApp()
   const [show, setShow] = useState(false)
   const [form, setForm] = useState({ password: "", confirm: "" })
-  const strong =
-    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,}$/.test(
-      form.password,
+  const [checkingSession, setCheckingSession] = useState(true)
+  const [hasSession, setHasSession] = useState(false)
+  const [sessionError, setSessionError] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+  const [errorMsg, setErrorMsg] = useState("")
+
+  useEffect(() => {
+    let active = true
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""))
+    const urlError = hashParams.get("error_description")
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return
+      if (session) {
+        setHasSession(true)
+        setSessionError("")
+        setCheckingSession(false)
+      }
+    })
+    supabase.auth.getSession().then(({ data: sessionData }) => {
+      if (!active) return
+      if (sessionData?.session) {
+        setHasSession(true)
+        setSessionError("")
+      } else {
+        setSessionError(
+          urlError ||
+            "This password setup link is invalid or has already been used.",
+        )
+      }
+      setCheckingSession(false)
+    })
+    return () => {
+      active = false
+      authListener?.subscription?.unsubscribe()
+    }
+  }, [])
+
+  const strong = /^(?=.*[A-Za-z])(?=.*\d).{8,}$/.test(form.password)
+
+  if (checkingSession)
+    return (
+      <AuthRecoveryLayout
+        icon={<LockKeyhole size={25} />}
+        title="SET YOUR PASSWORD"
+        subtitle="Verifying your invite link..."
+      />
     )
-  if (!member)
+
+  if (!hasSession)
     return (
       <AuthRecoveryLayout
         title="LINK UNAVAILABLE"
-        subtitle="This password setup link is invalid or has already been used."
+        subtitle={
+          sessionError ||
+          "This password setup link is invalid or has already been used."
+        }
       >
         <Link className="btn primary recovery-primary" to="/login">
           Back to Log In
         </Link>
       </AuthRecoveryLayout>
     )
+
   const activate = async (event) => {
     event.preventDefault()
-    if (!strong || form.password !== form.confirm) return
-    const result = await run(
-      () =>
-        db.update("staff", member.id, {
-          passwordHash: db.hash(form.password),
-          status: "active",
-          setupToken: null,
-        }),
-      null,
-    )
-    if (result) {
+    if (submitting || !strong || form.password !== form.confirm) return
+    setSubmitting(true)
+    setErrorMsg("")
+    try {
+      const { error: pwErr } = await supabase.auth.updateUser({
+        password: form.password,
+      })
+      if (pwErr) {
+        setErrorMsg(pwErr.message || "Could not set password.")
+        return
+      }
+      await db.activateOwnStaffAccount()
+      await supabase.auth.signOut().catch(() => null)
       navigate("/login", { replace: true })
       notify("Account activated. Please log in.")
+    } catch (err) {
+      setErrorMsg(err?.message || "Could not activate account.")
+    } finally {
+      setSubmitting(false)
     }
   }
   return (
     <AuthRecoveryLayout
       icon={<LockKeyhole size={25} />}
       title="SET YOUR PASSWORD"
-      subtitle={`Welcome, ${member.name}. Set your password to activate your account.`}
+      subtitle="Set your password to activate your staff account."
     >
       <form onSubmit={activate}>
         <Field label="New password">
@@ -2310,7 +2361,7 @@ function SetStaffPassword() {
           <small className="muted">
             {strong
               ? "Strong"
-              : "Use 10+ characters, upper/lowercase, number and symbol"}
+              : "Use at least 8 characters with a letter and a number"}
           </small>
         </Field>
         <Field label="Confirm password">
@@ -2322,11 +2373,16 @@ function SetStaffPassword() {
             }
           />
         </Field>
+        {errorMsg && (
+          <p className="field-error" style={{ marginBottom: 12 }}>
+            {errorMsg}
+          </p>
+        )}
         <button
           className="btn primary recovery-primary"
-          disabled={!strong || form.password !== form.confirm}
+          disabled={submitting || !strong || form.password !== form.confirm}
         >
-          Activate account
+          {submitting ? "Activating..." : "Activate account"}
         </button>
       </form>
     </AuthRecoveryLayout>
@@ -8349,8 +8405,10 @@ function UsersPage() {
   const { data, user, run, notify, navigate } = useApp()
   const [editing, setEditing] = useSessionState("jacoh-user-editing", null)
   const [form, setForm] = useSessionState(`jacoh-draft-user-${editing?.id || "new"}`, { name: "", email: "", phone: "" })
+  const [inviting, setInviting] = useState(false)
   const save = async (e) => {
     e.preventDefault()
+    if (inviting) return
     if (!form.name.trim()) return notify("Full name is required.")
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email))
       return notify("Enter a valid email.")
@@ -8362,23 +8420,27 @@ function UsersPage() {
       )
     )
       return notify("Email already in use.")
-    const row = await run(
-      () =>
-        db.add("staff", {
-          ...form,
-          role: "staff",
-          status: "pending-setup",
-          passwordHash: null,
-          setupToken: crypto.randomUUID(),
-        }),
-      null,
-    )
-    if (row) {
-      await db.log(user, `Added staff ${form.name}`, "Users")
-      setEditing(null)
-      notify(
-        `Staff added. A link to set their password was sent to ${form.email}.`,
+    setInviting(true)
+    try {
+      const row = await run(
+        () =>
+          db.inviteStaff({
+            name: form.name.trim(),
+            email: form.email.trim(),
+            phone: form.phone.trim(),
+            organizationId: user?.organizationId,
+          }),
+        null,
       )
+      if (row) {
+        await db.log(user, `Invited staff ${form.name.trim()}`, "Users")
+        setEditing(null)
+        notify(
+          `Staff added. A link to set their password was sent to ${form.email.trim()}.`,
+        )
+      }
+    } finally {
+      setInviting(false)
     }
   }
   const changeStatus = async (member) => {
@@ -8581,8 +8643,8 @@ function UsersPage() {
                 </span>
               </div>
             )}
-            <button className="btn primary modal-submit">
-              {editing.id ? "Save changes" : "Add staff"}
+            <button className="btn primary modal-submit" disabled={!editing.id && inviting}>
+              {editing.id ? "Save changes" : inviting ? "Sending invite..." : "Add staff"}
             </button>
           </form>
         </Modal>
