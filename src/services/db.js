@@ -330,7 +330,12 @@ export async function add(table, payload) {
       })
       .select("*")
       .single()
-    if (error) throw new Error(error.message || "Could not submit review.")
+    if (error) {
+      if (error.code === "23505") {
+        throw new Error("You already reviewed this product.")
+      }
+      throw new Error(error.message || "Could not submit review.")
+    }
     const revRows = await fetchAll("reviews", orgId).catch(() => [])
     if (revRows.length) {
       store.reviews = revRows.map((r) => ({
