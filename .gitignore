@@ -4,3 +4,7 @@ dist
 .env.*
 *.log
 jacoh_backups/
+olap_seed_pre_backup.json
+*backup*.json
+*.dump
+*.bak

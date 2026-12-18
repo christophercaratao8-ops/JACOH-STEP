@@ -186,7 +186,7 @@ export async function seed() {
     createdAt: c.created_at,
   }))
 
-  await loadOrderData(org.id)
+  // Catalog-only in seed(); order/admin tables load by role in restoreSession()/login()
 
   store.organization = [
     {
@@ -351,7 +351,8 @@ function mapRole(profileRole) {
   if (profileRole === "org_owner") return "owner"
   if (profileRole === "org_staff") return "staff"
   if (profileRole === "super_admin") return "super_admin"
-  return "customer"
+  if (profileRole === "customer") return "customer"
+  throw new Error("Account role is missing or unknown.")
 }
 
 async function buildAppUser(authUser) {
@@ -437,7 +438,7 @@ export async function restoreSession() {
   try {
     const orgId = await ensureOrgId()
     const appUser = await buildAppUser(data.session.user)
-    await loadOrderData(orgId)
+    loadOrderData(orgId, appUser.role).catch((err) => console.error("[db] loadOrderData:", err))
     return appUser
   } catch {
     return null
@@ -456,7 +457,7 @@ export async function login(email, password) {
   if (error) throw new Error(error.message || "Incorrect email or password.")
   const orgId = await ensureOrgId()
   const appUser = await buildAppUser(data.user)
-  await loadOrderData(orgId)
+  loadOrderData(orgId, appUser.role).catch((err) => console.error("[db] loadOrderData:", err))
   return appUser
 }
 
@@ -468,9 +469,7 @@ export async function signup(portal, data) {
     throw Error("Passwords do not match.")
   if (!data.firstName?.trim() || !data.lastName?.trim())
     throw Error("First name and last name are required.")
-  if (!data.ageConfirm)
-    throw Error("Confirm that you are 13 years old or above.")
-  if (!/^\+639\d{9}$/.test(data.phone))
+  if (data.phone && !/^\+639\d{9}$/.test(data.phone))
     throw Error("Enter a valid Philippine mobile number.")
 
   const fullName = `${data.firstName.trim()} ${data.lastName.trim()}`.trim()
@@ -488,11 +487,26 @@ export async function signup(portal, data) {
   return buildAppUser(authData.user)
 }
 
-async function loadOrderData(orgId) {
-  if (!orgId) return
+let orderDataPromise = null
+let orderDataLoadedKey = ""
+
+export async function ensureOrderDataLoaded(orgId, role = "") {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) return false
+  const key = `${targetOrgId}:${role || ""}`
+  if (orderDataLoadedKey === key && !orderDataPromise) return true
+  if (orderDataPromise) return orderDataPromise
+  return loadOrderData(targetOrgId, role)
+}
+
+async function loadOrderData(orgId, role = "") {
+  if (!orgId) return false
   const { data: { session } } = await supabase.auth.getSession()
-  if (!session?.user) return
-  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows] = await Promise.all([
+  if (!session?.user) return false
+  const key = `${orgId}:${role || ""}`
+  const run = (async () => {
+  const isStaff = role === "owner" || role === "staff" || role === "super_admin"
+  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows, custRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
       return []
@@ -509,14 +523,33 @@ async function loadOrderData(orgId) {
       console.error("[db] fetchAll(refunds) failed:", err)
       return []
     }),
-    getSuppliers(),
-    getInventoryBatches(),
-    fetchAll("stock_orders", orgId).catch(() => []),
-    fetchAll("stock_order_items", orgId).catch(() => []),
-    fetchAll("stock_received", orgId).catch(() => []),
-    fetchAll("activity_logs", orgId, "date").catch(() => []),
-    fetchAll("staff_members", orgId).catch(() => []),
+    isStaff ? getSuppliers() : Promise.resolve([]),
+    isStaff ? getInventoryBatches() : Promise.resolve([]),
+    isStaff ? fetchAll("stock_orders", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("stock_order_items", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("stock_received", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("activity_logs", orgId, "date").catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("staff_members", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("customers", orgId).catch(() => []) : Promise.resolve([]),
   ])
+  if (isStaff && Array.isArray(custRows) && custRows.length > 0) {
+    store.customers = custRows.map((c) => ({
+      id: c.id,
+      organizationId: c.organization_id,
+      profileId: c.profile_id || null,
+      firstName: c.first_name || "",
+      lastName: c.last_name || "",
+      email: c.email || "",
+      phone: c.phone || "",
+      address: c.address || "",
+      city: c.city || "",
+      province: c.province || "",
+      type: c.type || (c.is_walk_in ? "Walk-in" : "Registered"),
+      isWalkIn: Boolean(c.is_walk_in),
+      status: c.status || "active",
+      createdAt: c.created_at,
+    }))
+  }
   store.staff = (staffRows || []).map((s) => ({
     id: s.id,
     organizationId: s.organization_id,
@@ -578,6 +611,7 @@ async function loadOrderData(orgId) {
   }))
   store.transactions = txRows.map((t) => ({
     id: t.id,
+    isTest: Boolean(t.is_test),
     organizationId: t.organization_id,
     recordNumber: t.record_number || "",
     channel: t.channel,
@@ -644,6 +678,13 @@ async function loadOrderData(orgId) {
       forwardedBy: r.forwarded_by || null,
     }
   })
+    orderDataLoadedKey = key
+    return true
+  })().finally(() => {
+    if (orderDataPromise === run) orderDataPromise = null
+  })
+  orderDataPromise = run
+  return run
 }
 
 export async function saveSale(payload) {
@@ -914,6 +955,23 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
     if (current.status === "Processing" && user?.role === "customer") {
       throw new Error("This order can no longer be cancelled.")
     }
+    if (user?.role === "customer") {
+      const { data: { session } } = await supabase.auth.getSession()
+      if (session?.access_token) {
+        const resp = await fetch("/api/paymongo/cancel-order", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ transactionId, reason: reason || "" }),
+        })
+        const json = await resp.json().catch(() => ({}))
+        if (!resp.ok) throw new Error(json.error || resp.statusText || "Could not cancel order.")
+        await loadOrderData(current.organization_id || activeOrgId)
+        return json.cancelled
+      }
+    }
     const { data: cancelled, error: cancelErr } = await supabase.rpc("cancel_order", {
       p_transaction_id: transactionId,
       p_reason: reason || "",
@@ -922,7 +980,7 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
     await loadOrderData(current.organization_id || activeOrgId)
     return cancelled
   }
-  if (["Packed", "Shipped", "Delivered"].includes(action)) {
+  if (["Packed", "Shipped", "Out for Delivery", "Delivered"].includes(action)) {
     return advanceOrderStage(transactionId, action, courier || null, null)
   }
   const nextStatus = allowedNext[current.status]
@@ -1575,4 +1633,85 @@ export async function markStockAlertRead(alertId) {
   })
   if (error) throw new Error(error.message)
   return true
+}
+
+export async function saveCustomerProfile(customerId, payload) {
+  const { data: { user: authUser } } = await supabase.auth.getUser()
+  if (!authUser?.id || !customerId) throw new Error("Not authenticated.")
+  const { data, error } = await supabase
+    .from("customers")
+    .update({
+      first_name: payload.firstName || "",
+      last_name: payload.lastName || "",
+      phone: payload.phone || "",
+      address: payload.address || "",
+      city: payload.city || "",
+      province: payload.province || "",
+    })
+    .eq("id", customerId)
+    .eq("profile_id", authUser.id)
+    .select("id")
+    .single()
+  if (error) throw new Error(error.message)
+  return data
+}
+
+export async function changePassword(newPassword) {
+  const { error } = await supabase.auth.updateUser({ password: newPassword })
+  if (error) throw new Error(error.message)
+  return true
+}
+
+export async function createPaymongoCheckout(payload) {
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session?.access_token) throw new Error("Please log in to continue.")
+  const resp = await fetch("/api/paymongo/create-checkout", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify(payload),
+  })
+  const json = await resp.json()
+  if (!resp.ok || !json.checkout_url) {
+    throw new Error(json.error || "Could not start PayMongo checkout.")
+  }
+  return json
+}
+
+export async function fetchOlapCubeMeta(orgId) {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) throw new Error("Organization ID is required.")
+  const { data, error } = await supabase.rpc("olap_cube_meta", {
+    p_org_id: targetOrgId,
+  })
+  if (error) throw new Error(error.message)
+  return data
+}
+
+export async function queryOlapCube({
+  orgId,
+  rowDim = "time_year",
+  colDim = "channel",
+  measure = "net_revenue",
+  filters = {},
+  timeLevel = "time_year",
+  limit = 15,
+  offset = 0,
+}) {
+  const targetOrgId = orgId || activeOrgId || store.organization[0]?.id
+  if (!targetOrgId) throw new Error("Organization ID is required.")
+  const { data, error } = await supabase.rpc("olap_cube_query", {
+    p_org_id: targetOrgId,
+    p_row_dim: rowDim,
+    p_col_dim: colDim,
+    p_measure: measure,
+    p_filters: filters || {},
+    p_time_level: timeLevel,
+    p_limit: limit,
+    p_offset: offset,
+  })
+  if (error) throw new Error(error.message)
+  return data
 }

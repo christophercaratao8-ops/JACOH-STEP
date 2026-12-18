@@ -1,6 +1,11 @@
 // @ts-nocheck
 import { Component, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import LandingPage, { AuthPopup } from "./LandingPage"
+import OlapCubeExplorer from "./OlapCubeExplorer"
+import { supabase } from "./lib/supabase.js"
+import { getNewArrivalIds } from "./newArrivals"
+import { cardThumb } from "./cardThumbs"
 import psgcData from "./data/psgc.json"
 import {
   BrowserRouter,
@@ -734,6 +739,17 @@ function useSessionState(key, initialValue) {
   return [state, setSessionState]
 }
 
+function getActivePromo(org) {
+  const p = org?.settings?.promoSale
+  if (!p?.enabled || !p.startDate || !p.endDate) return null
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila" }).format(new Date())
+  const minSpend = Number(p.minSpend || 0)
+  const discountAmount = Number(p.discountAmount || 0)
+  if (p.endDate < p.startDate || minSpend < 0 || discountAmount <= 0) return null
+  if (today < p.startDate || today > p.endDate) return null
+  return { ...p, minSpend, discountAmount }
+}
+
 function clearDraft(prefix) {
   try {
     for (const k of Object.keys(sessionStorage)) {
@@ -844,10 +860,13 @@ function AppInner() {
   const [toast, setToast] = useState("")
   const [loadError, setLoadError] = useState("")
   const [logoutConfirm, setLogoutConfirm] = useState(false)
+  const [authPopup, setAuthPopup] = useState(null)
   const [cart, setCart] = useState([])
   const [variantStockStatus, setVariantStockStatus] = useState([])
   const [adminStockAlerts, setAdminStockAlerts] = useState([])
   const [stockAlertError, setStockAlertError] = useState("")
+  const [orderDataLoading, setOrderDataLoading] = useState(false)
+  const [orderDataError, setOrderDataError] = useState("")
   const navigate = useNavigate()
   const location = useLocation()
 let refreshCount = 0
@@ -888,6 +907,27 @@ let refreshCount = 0
         img.src = src
       })
       const resolvedUser = await sessionPromise
+      if (resolvedUser) {
+        setOrderDataLoading(true)
+        setOrderDataError("")
+        db.ensureOrderDataLoaded(resolvedUser.organizationId, resolvedUser.role)
+          .then(async () => {
+            const orderFreshData = Object.fromEntries(
+              await Promise.all(tables.map(async (t) => [t, await db.list(t)])),
+            )
+            setData(orderFreshData)
+          })
+          .catch((err) => {
+            console.error("[App] ensureOrderDataLoaded failed:", err)
+            setOrderDataError(err?.message || "Could not load order data.")
+          })
+          .finally(() => {
+            setOrderDataLoading(false)
+          })
+      } else {
+        setOrderDataLoading(false)
+        setOrderDataError("")
+      }
       if (resolvedUser && (resolvedUser.role === "owner" || resolvedUser.role === "staff")) {
         setStockAlertError("")
         const [vStatus, sAlerts] = await Promise.all([
@@ -909,11 +949,32 @@ let refreshCount = 0
         setAdminStockAlerts([])
         setStockAlertError("")
       }
-      setCart(
-        await db.getCart(
-          resolvedUser?.role === "customer" ? resolvedUser.id : customerId,
-        ),
-      )
+      if (resolvedUser?.role === "customer") {
+        const dbItems = await db.getCart(resolvedUser.id)
+        let guestItems = []
+        try {
+          guestItems = JSON.parse(localStorage.getItem("jacoh-guest-cart") || "[]")
+        } catch {}
+        if (guestItems.length > 0) {
+          const merged = [...dbItems]
+          for (const g of guestItems) {
+            const ex = merged.find((m) => m.variantId === g.variantId)
+            if (ex) ex.qty += g.qty || 1
+            else merged.push({ variantId: g.variantId, qty: g.qty || 1, selected: true })
+          }
+          await db.saveCart(merged, resolvedUser.id).catch(() => {})
+          try { localStorage.removeItem("jacoh-guest-cart") } catch {}
+          setCart(merged)
+        } else {
+          setCart(dbItems)
+        }
+      } else {
+        try {
+          setCart(JSON.parse(localStorage.getItem("jacoh-guest-cart") || "[]"))
+        } catch {
+          setCart([])
+        }
+      }
     } catch (err) {
       console.error("Failed to load JACOH STEP data:", err)
       if (!data) {
@@ -993,8 +1054,11 @@ let refreshCount = 0
     }
     if (!isCustomer) sessionStorage.removeItem("jacoh-pending-action")
     await refresh(isCustomer ? result.id : null, result)
+    const rawDest = pending?.returnTo || location.state?.from || "/shop"
     const customerDestination =
-      pending?.returnTo || location.state?.from || "/shop"
+      rawDest.startsWith("/admin") || rawDest.startsWith("/staff") || rawDest === "/login" || rawDest === "/signup"
+        ? "/shop"
+        : rawDest
     navigate(isCustomer ? customerDestination : "/admin/dashboard", {
       replace: true,
     })
@@ -1012,7 +1076,7 @@ let refreshCount = 0
         "jacoh-pending-action",
         JSON.stringify({ ...pendingAction, returnTo }),
       )
-    navigate("/login", { state: { from: returnTo } })
+    setAuthPopup("login")
     notify("Please log in or create an account to continue.")
   }
   const logout = () => {
@@ -1020,6 +1084,8 @@ let refreshCount = 0
   }
   const confirmLogout = async () => {
     await db.logout()
+    localStorage.removeItem("jacoh-session")
+    sessionStorage.removeItem("jacoh-session")
     try {
       for (const k of Object.keys(sessionStorage)) {
         if (k.startsWith("jacoh-")) sessionStorage.removeItem(k)
@@ -1027,7 +1093,8 @@ let refreshCount = 0
     } catch {}
     setUser(null)
     setCart([])
-    navigate("/login")
+    setAuthPopup(null)
+    navigate("/shop", { replace: true })
     notify("You have logged out.")
     setLogoutConfirm(false)
   }
@@ -1038,10 +1105,6 @@ let refreshCount = 0
       }
     : null
   const addCart = async (variantId, qty = 1) => {
-    if (!user || user.role !== "customer") {
-      requestAuth(location.pathname + location.search, { variantId, qty })
-      return
-    }
     let variant = data.productVariants.find((v) => v.id === variantId)
     let old = cart.find((x) => x.variantId === variantId)
     if (!variant || variant.stockQty < (old?.qty || 0) + qty) {
@@ -1054,6 +1117,13 @@ let refreshCount = 0
         )
       : [...cart, { variantId, qty, selected: true }]
     setCart(next)
+    if (!user || user.role !== "customer") {
+      try {
+        localStorage.setItem("jacoh-guest-cart", JSON.stringify(next))
+      } catch {}
+      notify("Added to bag.")
+      return
+    }
     try {
       await db.saveCart(next, user.id)
       notify("Added to bag.")
@@ -1065,6 +1135,12 @@ let refreshCount = 0
   }
   const setCartSaved = async (next) => {
     setCart(next)
+    if (!user || user.role !== "customer") {
+      try {
+        localStorage.setItem("jacoh-guest-cart", JSON.stringify(next))
+      } catch {}
+      return
+    }
     try {
       await db.saveCart(next, user.id)
     } catch (err) {
@@ -1086,11 +1162,110 @@ let refreshCount = 0
     logout,
     navigate,
     requestAuth,
+    openAuthPopup: (mode = "login") => setAuthPopup(mode),
     variantStockStatus,
     adminStockAlerts,
     setAdminStockAlerts,
     stockAlertError,
+    orderDataLoading,
+    orderDataError,
+    retryOrderData: () => refresh(user),
   }
+  useEffect(() => {
+    if (!current?.id) return
+    const isCust = current.role === "customer"
+    const isStaff = current.role === "owner" || current.role === "staff" || current.role === "super_admin"
+    if (!isCust && !isStaff) return
+
+    let subscribed = false
+    let pollTimer = null
+    const filterExpr = isCust
+      ? `customer_id=eq.${current.id}`
+      : `organization_id=eq.${current.organizationId}`
+
+    const channel = supabase
+      .channel(`order-tracking-${current.id}`)
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "transactions", filter: filterExpr },
+        (payload) => {
+          const row = payload.new
+          if (!row?.id) return
+          setData((prev) => {
+            if (!prev?.transactions) return prev
+            const exists = prev.transactions.some((t) => t.id === row.id)
+            if (!exists) return prev
+            return {
+              ...prev,
+              transactions: prev.transactions.map((t) =>
+                t.id === row.id
+                  ? {
+                      ...t,
+                      status: row.status ?? t.status,
+                      fulfillmentStage: row.fulfillment_stage ?? t.fulfillmentStage,
+                      courier: row.courier ?? t.courier,
+                      trackingNumber: row.tracking_number ?? t.trackingNumber,
+                      shippedAt: row.shipped_at ?? t.shippedAt,
+                      deliveredAt: row.delivered_at ?? t.deliveredAt,
+                      trackingStage: row.tracking_stage ?? t.trackingStage,
+                    }
+                  : t,
+              ),
+            }
+          })
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "order_status_history" },
+        (payload) => {
+          const h = payload.new
+          if (!h?.id || !h?.transaction_id) return
+          setData((prev) => {
+            if (!prev) return prev
+            const belongs = (prev.transactions || []).some((t) => t.id === h.transaction_id)
+            if (!belongs) return prev
+            const already = (prev.orderStatusHistory || []).some((x) => x.id === h.id)
+            if (already) return prev
+            const mapped = {
+              id: h.id,
+              organizationId: h.organization_id,
+              transactionId: h.transaction_id,
+              status: h.status,
+              changedByStaffId: h.changed_by_staff_id,
+              changedByRole: h.changed_by_role,
+              date: h.date,
+              note: h.note || "",
+            }
+            return {
+              ...prev,
+              orderStatusHistory: [mapped, ...(prev.orderStatusHistory || [])],
+            }
+          })
+        },
+      )
+      .subscribe((status) => {
+        subscribed = status === "SUBSCRIBED"
+      })
+
+    pollTimer = setInterval(async () => {
+      if (subscribed || document.visibilityState !== "visible") return
+      try {
+        await db.ensureOrderDataLoaded(current.organizationId, current.role)
+        const [txs, hist] = await Promise.all([
+          db.list("transactions"),
+          db.list("orderStatusHistory"),
+        ])
+        setData((prev) => (prev ? { ...prev, transactions: txs, orderStatusHistory: hist } : prev))
+      } catch (_) {}
+    }, 5000)
+
+    return () => {
+      if (pollTimer) clearInterval(pollTimer)
+      supabase.removeChannel(channel)
+    }
+  }, [current?.id, current?.role, current?.organizationId])
+
   if (loadError)
     return (
       <div className="empty">
@@ -1113,16 +1288,15 @@ let refreshCount = 0
           gap: 20,
         }}
       >
-        <img
-          src="/jacoh-step-logo.png"
-          alt="JACOH STEP"
+        <div
           style={{
-            width: 84,
-            height: 84,
-            objectFit: "contain",
+            transform: "scale(1.8)",
+            filter: "drop-shadow(0 0 1.5px rgba(255,255,255,0.75))",
             animation: "jacohPulse 1.6s ease-in-out infinite",
           }}
-        />
+        >
+          <LogoMark />
+        </div>
         <div
           style={{
             width: 140,
@@ -1153,6 +1327,18 @@ let refreshCount = 0
         <div key={location.pathname} className="route-fade-in">
           <Routes>
         <Route
+          path="/"
+          element={
+            <LandingPage
+              app={window.__jacohContext}
+              Logo={Logo}
+              NotificationBell={NotificationBell}
+              money={money}
+              productPrice={productPrice}
+            />
+          }
+        />
+        <Route
           path="/login"
           element={
             current ? (
@@ -1160,7 +1346,13 @@ let refreshCount = 0
                 to={current.role === "customer" ? "/shop" : "/admin/dashboard"}
               />
             ) : (
-              <Auth />
+              <LandingPage
+                app={window.__jacohContext}
+                Logo={Logo}
+                NotificationBell={NotificationBell}
+                money={money}
+                productPrice={productPrice}
+              />
             )
           }
         />
@@ -1172,7 +1364,13 @@ let refreshCount = 0
                 to={current.role === "customer" ? "/shop" : "/admin/dashboard"}
               />
             ) : (
-              <Auth signup />
+              <LandingPage
+                app={window.__jacohContext}
+                Logo={Logo}
+                NotificationBell={NotificationBell}
+                money={money}
+                productPrice={productPrice}
+              />
             )
           }
         />
@@ -1278,6 +1476,20 @@ let refreshCount = 0
         </Modal>
       )}
       {toast && <div className="toast">{toast}</div>}
+      {(authPopup || location.pathname === "/login" || location.pathname === "/signup") && !current && (
+        <AuthPopup
+          mode={authPopup || (location.pathname === "/signup" ? "signup" : "login")}
+          onSwitchMode={(m) => setAuthPopup(m)}
+          onClose={(didLogin) => {
+            setAuthPopup(null)
+            if (!didLogin && (location.pathname === "/login" || location.pathname === "/signup")) {
+              navigate("/shop", { replace: true })
+            }
+          }}
+          app={window.__jacohContext}
+          Logo={Logo}
+        />
+      )}
     </>
   )
 }
@@ -1454,14 +1666,14 @@ function Auth({ signup = false }) {
         <div>
           <div className="card auth-card">
             <Link
-              to={location.state?.from || "/shop"}
+              to={location.state?.from || "/"}
               className="text-link"
               style={{ fontSize: 13, marginBottom: 12, display: "inline-block" }}
             >
               ← Back to shop
             </Link>
             <div style={{ textAlign: "center" }}>
-              <Link to="/shop" aria-label="Go to shop">
+              <Link to="/" aria-label="Go to home">
                 <Logo />
               </Link>
               <h2>{signup ? "Create Account" : "WELCOME BACK"}</h2>
@@ -1678,7 +1890,7 @@ function Auth({ signup = false }) {
               </Link>
             </p>
             <p style={{ textAlign: "center", margin: "10px 0 0", fontSize: 13 }}>
-              <Link className="muted" to={location.state?.from || "/shop"}>
+              <Link className="muted" to={location.state?.from || "/"}>
                 Continue as guest
               </Link>
             </p>
@@ -2673,7 +2885,7 @@ function calcNetRevenue(data, startKey, endKey) {
 }
 
 function StaffDashboard() {
-  const { data, user, navigate } = useApp()
+  const { data, user, navigate, orderDataLoading, orderDataError, retryOrderData } = useApp()
   const [period, setPeriod] = useState("Month")
   const [liveRefunds, setLiveRefunds] = useState(data.refunds || [])
   useEffect(() => {
@@ -2796,6 +3008,21 @@ function StaffDashboard() {
     }))
     .sort((a, b) => b.units - a.units)
     .slice(0, 5)
+  if (orderDataError && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p>{orderDataError}</p>
+        <button className="btn" onClick={() => retryOrderData()}>
+          Retry
+        </button>
+      </div>
+    )
+  if (orderDataLoading && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p className="muted">Loading dashboard data...</p>
+      </div>
+    )
   return (
     <>
       <Heading
@@ -4229,7 +4456,12 @@ function Customers() {
     if (result) setEditing(false)
   }
   const customerStats = (c) => {
-    const orders = data.transactions.filter((t) => t.customerId === c.id)
+    const orders = data.transactions.filter(
+      (t) =>
+        t.customerId === c.id &&
+        !t.isTest &&
+        !String(t.recordNumber || "").startsWith("SEED-"),
+    )
     return {
       orders,
       total: orders
@@ -4270,6 +4502,20 @@ function Customers() {
             <option key={item}>{item}</option>
           ))}
         </select>
+        {(search || status || type) && (
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              setSearch("")
+              setStatus("")
+              setType("")
+              setPage(1)
+            }}
+          >
+            Clear filters
+          </button>
+        )}
       </div>
       <div className="table-wrap">
         <table>
@@ -5118,7 +5364,8 @@ function OrderDetail({ transaction, close }) {
   const next = {
     Placed: "Packed",
     Packed: "Shipped",
-    Shipped: "Delivered",
+    Shipped: "Out for Delivery",
+    "Out for Delivery": "Delivered",
   }[stage]
   const allowedCancel = ["Placed", "Packed"].includes(stage)
   const confirm = async (e) => {
@@ -5141,18 +5388,6 @@ function OrderDetail({ transaction, close }) {
       setAction("")
       setReason("")
     }
-  }
-  const simulate = async () => {
-    if (adminOrderLabel(t) !== "Shipped") return
-    let nextStage = Math.min(4, (t.trackingStage || 2) + 1)
-    if (nextStage === 4) {
-      setAction("Delivered")
-      return
-    }
-    await run(
-      () => db.update("transactions", t.id, { trackingStage: nextStage }),
-      "Courier update simulated.",
-    )
   }
   return (
     <>
@@ -5283,11 +5518,6 @@ function OrderDetail({ transaction, close }) {
                 </div>
               ))
             })()}
-            {t.status === "Shipped" && (
-              <button className="btn small" onClick={simulate}>
-                Simulate courier update
-              </button>
-            )}
           </>
         )}
         <h3 style={{ marginTop: 24 }}>Status history</h3>
@@ -7216,8 +7446,18 @@ function exportCSV(rows, name) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
+function normalizeReportPaymentMethod(pm) {
+  const s = String(pm || "").trim()
+  if (!s) return "Cash"
+  if (s.toLowerCase() === "cod" || s.toLowerCase() === "cash on delivery") {
+    return "Cash on Delivery"
+  }
+  return s
+}
+
 function Reports() {
-  const { data, user } = useApp()
+  const { data, user, orderDataLoading, orderDataError, retryOrderData } = useApp()
+  const [reportTab, setReportTab] = useSessionState("jacoh-rep-tab", "olap")
   const [granularity, setGranularity] = useSessionState("jacoh-rep-granularity", "monthly")
   const [drillYear, setDrillYear] = useSessionState("jacoh-rep-drillYear", null)
   const [drillQuarter, setDrillQuarter] = useSessionState("jacoh-rep-drillQuarter", null)
@@ -7275,7 +7515,7 @@ function Reports() {
   const filteredTx = useMemo(() => {
     return (data.transactions || []).filter((t) => {
       if (channel && t.channel !== channel) return false
-      if (paymentMethod && t.paymentMethod !== paymentMethod) return false
+      if (paymentMethod && normalizeReportPaymentMethod(t.paymentMethod) !== paymentMethod) return false
       if (statusFilter && t.status !== statusFilter) return false
       if (categoryId && !txMeta.txCats.get(t.id)?.has(categoryId)) return false
       if (brandId && !txMeta.txBrands.get(t.id)?.has(brandId)) return false
@@ -7350,12 +7590,12 @@ function Reports() {
   }, [filteredTx, granularity, refundByTx])
 
   const paymentBreakdown = useMemo(() => {
-    const methods = ["GCash", "Maya", "QR Ph", "Cash", "COD"]
+    const methods = ["GCash", "Maya", "QR Ph", "Cash", "Cash on Delivery"]
     const map = Object.fromEntries(methods.map((m) => [m, { method: m, count: 0, rev: 0 }]))
     let totalRev = 0
     filteredTx.forEach((t) => {
       if (t.status !== "Completed" && t.status !== "Refunded") return
-      const pm = t.paymentMethod || "Cash"
+      const pm = normalizeReportPaymentMethod(t.paymentMethod)
       if (!map[pm]) map[pm] = { method: pm, count: 0, rev: 0 }
       map[pm].count++
       map[pm].rev += Number(t.total || 0)
@@ -7371,7 +7611,7 @@ function Reports() {
       colDim === "channel"
         ? ["walk-in-sale", "online-order"]
         : colDim === "payment"
-          ? ["GCash", "Maya", "QR Ph", "Cash", "COD"]
+          ? ["GCash", "Maya", "QR Ph", "Cash", "Cash on Delivery"]
           : ["Completed", "Pending", "Processing", "Cancelled", "Refunded"]
     const colLabels = {
       "walk-in-sale": "Walk-in Sales",
@@ -7406,7 +7646,7 @@ function Reports() {
         colDim === "channel"
           ? t.channel
           : colDim === "payment"
-            ? t.paymentMethod
+            ? normalizeReportPaymentMethod(t.paymentMethod)
             : t.status
       const isRevTx = t.status === "Completed" || t.status === "Refunded"
       const val =
@@ -7539,6 +7779,24 @@ function Reports() {
   })
   const polyPoints = points.map((pt) => `${pt.cx},${pt.y}`).join(" ")
 
+  if (orderDataError && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p>{orderDataError}</p>
+        <button className="btn" onClick={() => retryOrderData()}>
+          Retry
+        </button>
+      </div>
+    )
+  if (orderDataLoading && data.transactions.length === 0)
+    return (
+      <div className="empty">
+        <p className="muted">Loading reports data...</p>
+      </div>
+    )
+
+  const labelStep = Math.max(1, Math.ceil(points.length / 10))
+
   return (
     <div className="space-y-4">
       <Heading
@@ -7547,8 +7805,34 @@ function Reports() {
             SALES &amp; REVENUE <span className="maroon">ANALYTICS.</span>
           </>
         }
-        description="Track store revenue, channel performance, payment trends, and inventory valuation across periods."
+        description="Track store revenue, channel performance, payment trends, and multi-dimensional ROLAP analytics."
+        action={
+          <div className="toggle">
+            <button
+              className={reportTab === "olap" ? "selected" : ""}
+              onClick={() => setReportTab("olap")}
+            >
+              OLAP Cube Explorer
+            </button>
+            <button
+              className={reportTab === "classic" ? "selected" : ""}
+              onClick={() => setReportTab("classic")}
+            >
+              Classic Analytics
+            </button>
+          </div>
+        }
       />
+
+      {reportTab === "olap" ? (
+        <OlapCubeExplorer
+          organizationId={user?.organizationId || data.organization?.[0]?.id}
+          user={user}
+          money={money}
+          onExportCsv={exportCSV}
+        />
+      ) : (
+        <>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -7589,7 +7873,7 @@ function Reports() {
             aria-label="Payment"
           >
             <option value="">All Payments</option>
-            {["GCash", "Maya", "QR Ph", "Cash", "COD"].map((pm) => (
+            {["GCash", "Maya", "QR Ph", "Cash", "Cash on Delivery"].map((pm) => (
               <option key={pm} value={pm}>{pm}</option>
             ))}
           </select>
@@ -7701,8 +7985,9 @@ function Reports() {
             </div>
           ) : (
             <svg viewBox={`0 0 ${svgW} ${svgH}`} className="w-full h-[150px] overflow-visible">
-              {points.map((pt) => {
+              {points.map((pt, idx) => {
                 const clickable = granularity === "yearly" || granularity === "quarterly"
+                const showLabel = idx % labelStep === 0 || idx === points.length - 1
                 return (
                   <g
                     key={pt.key}
@@ -7716,17 +8001,19 @@ function Reports() {
                       width={barW}
                       height={pt.h}
                       rx={3}
-                      fill="var(--maroon)"
+                      fill="#9E2F54"
                     />
-                    <text
-                      x={pt.cx}
-                      y={svgH - 6}
-                      textAnchor="middle"
-                      fill="#a1a1aa"
-                      fontSize="9"
-                    >
-                      {pt.label}
-                    </text>
+                    {showLabel && (
+                      <text
+                        x={pt.cx}
+                        y={svgH - 6}
+                        textAnchor="middle"
+                        fill="#D4D4D8"
+                        fontSize="9"
+                      >
+                        {pt.label}
+                      </text>
+                    )}
                   </g>
                 )
               })}
@@ -7910,6 +8197,8 @@ function Reports() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   )
 }
@@ -8579,13 +8868,8 @@ function Profile() {
               e.preventDefault()
               await run(async () => {
                 if (user.role === "customer") {
-                  const birth = new Date(form.dateOfBirth + "T00:00:00")
-                  const cutoff = new Date()
-                  cutoff.setFullYear(cutoff.getFullYear() - 13)
-                  if (birth > cutoff)
-                    throw Error("You must be at least 13 years old.")
-                  if (!/^\+639\d{9}$/.test(form.phone))
-                    throw Error("Enter a valid Philippine mobile number.")
+                  if (form.phone && !/^\+639\d{9}$/.test(form.phone))
+                    throw Error("Enter a valid Philippine mobile number (+639XXXXXXXXX).")
                   if (
                     [...data.customers, ...data.staff].some(
                       (account) =>
@@ -8596,22 +8880,23 @@ function Profile() {
                   )
                     throw Error("This email is already registered.")
                 }
-                await db.update(table, user.id, {
-                  phone: form.phone,
-                  email: form.email,
-                  ...(user.role === "customer"
-                    ? {
-                        firstName: form.firstName,
-                        lastName: form.lastName,
-                        dateOfBirth: form.dateOfBirth,
-                        gender: form.gender,
-                        generation: db.generation(form.dateOfBirth),
-                        address: form.address,
-                        city: form.city,
-                        province: form.province,
-                      }
-                    : { name: form.name, photo: form.photo || "" }),
-                })
+                if (user.role === "customer") {
+                  await db.saveCustomerProfile(user.id, {
+                    firstName: form.firstName,
+                    lastName: form.lastName,
+                    phone: form.phone || "",
+                    address: form.address || "",
+                    city: form.city || "",
+                    province: form.province || "",
+                  })
+                } else {
+                  await db.update(table, user.id, {
+                    phone: form.phone || "",
+                    email: form.email,
+                    name: form.name,
+                    photo: form.photo || "",
+                  })
+                }
                 await db.log(user, "Updated profile", "Profile")
               }, "Profile updated.")
             }}
@@ -8671,47 +8956,26 @@ function Profile() {
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
               />
             </Field>
-            <Field label="Phone">
+            <Field label={user.role === "customer" ? "Phone (optional)" : "Phone"}>
               <input
-                required
-                value={form.phone}
+                required={user.role !== "customer"}
+                value={form.phone || ""}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
               />
             </Field>
-            {user.role === "customer" &&
-              ["address", "city", "province"].map((k) => (
-                <Field label={nice(k)}>
-                  <input
-                    required
-                    value={form[k] || ""}
-                    onChange={(e) => setForm({ ...form, [k]: e.target.value })}
-                  />
-                </Field>
-              ))}
             {user.role === "customer" && (
               <>
-                <Field label="Date of birth">
-                  <input
-                    required
-                    type="date"
-                    value={form.dateOfBirth || ""}
-                    onChange={(e) =>
-                      setForm({ ...form, dateOfBirth: e.target.value })
-                    }
-                  />
-                </Field>
-                <Field label="Gender">
-                  <select
-                    value={form.gender || "Prefer not to say"}
-                    onChange={(e) =>
-                      setForm({ ...form, gender: e.target.value })
-                    }
-                  >
-                    <option>Male</option>
-                    <option>Female</option>
-                    <option>Prefer not to say</option>
-                  </select>
-                </Field>
+                <div className="muted" style={{ fontSize: 12, fontWeight: 700, textTransform: "uppercase", marginTop: 8 }}>
+                  Delivery details (optional)
+                </div>
+                {["address", "city", "province"].map((k) => (
+                  <Field key={k} label={nice(k)}>
+                    <input
+                      value={form[k] || ""}
+                      onChange={(e) => setForm({ ...form, [k]: e.target.value })}
+                    />
+                  </Field>
+                ))}
               </>
             )}
             <button className="btn primary" style={{ marginTop: 18 }}>
@@ -8767,62 +9031,7 @@ function Profile() {
     </>
   )
 }
-const customerNotifications = [
-  {
-    id: "order-shipped",
-    title: "Order #JS-1024 shipped",
-    description: "Your order is on its way. Track your package.",
-    time: "2h ago",
-    group: "Today",
-    icon: Truck,
-    unread: true,
-  },
-  {
-    id: "wishlist-price-drop",
-    title: "Price drop on your wishlist",
-    description: "Pink Suede Sneakers are now 20% off.",
-    time: "4h ago",
-    group: "Today",
-    icon: Tag,
-    unread: true,
-  },
-  {
-    id: "back-in-stock",
-    title: "Back in stock",
-    description: "Kids Runner Purple in size 25 is available again.",
-    time: "6h ago",
-    group: "Today",
-    icon: Package,
-    unread: true,
-  },
-  {
-    id: "new-arrivals",
-    title: "New arrivals are here",
-    description: "Check out the latest shoes for Men, Women and Kids.",
-    time: "Yesterday",
-    group: "Earlier",
-    icon: Sparkles,
-    unread: false,
-  },
-  {
-    id: "order-delivered",
-    title: "Order #JS-1019 delivered",
-    description: "How was it? Leave a review.",
-    time: "3d ago",
-    group: "Earlier",
-    icon: CheckCircle2,
-    unread: false,
-  },
-  {
-    id: "weekend-sale",
-    title: "Weekend sale: up to 30% off",
-    description: "Limited time on selected brands.",
-    time: "5d ago",
-    group: "Earlier",
-    icon: Percent,
-    unread: false,
-  },
-]
+const customerNotifications = []
 function useCustomerNotifications(user) {
   const storageKey = `jacoh-customer-notifications-read-${user?.id || "guest"}`
   const [readIds, setReadIds] = useState(() => {
@@ -8916,11 +9125,13 @@ function NotificationList({ notifications, onRead }) {
   )
 }
 function NotificationBell({
-  notifications,
-  unreadCount,
-  markRead,
-  markAllRead,
+  notifications = [],
+  unreadCount = 0,
+  markRead = () => {},
+  markAllRead = () => {},
 }) {
+  const { user } = useApp()
+  if (!user) return null
   const navigate = useNavigate()
   const root = useRef(null)
   const [open, setOpen] = useState(false)
@@ -9076,7 +9287,7 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
             >
               <Menu size={18} />
             </button>
-            <Link to="/shop" aria-label="Open all shoes">
+            <Link to="/" aria-label="Go to home">
               <Logo />
             </Link>
             <div className="store-search">
@@ -9225,6 +9436,9 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
             </button>
           </div>
           <nav className={"store-links " + (menu ? "open" : "")}>
+            <Link to="/shop" onClick={() => setMenu(false)}>
+              Shop All
+            </Link>
             <Link to="/shop?collection=new" onClick={() => setMenu(false)}>
               New Arrivals
             </Link>
@@ -9233,6 +9447,9 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
             </Link>
             <Link to="/shop?gender=Female" onClick={() => setMenu(false)}>
               Women
+            </Link>
+            <Link to="/shop?gender=Unisex" onClick={() => setMenu(false)}>
+              Unisex
             </Link>
             <Link
               to="/shop?gender=Kids"
@@ -9376,9 +9593,10 @@ function ProductCard({ p }) {
     "/shop/product/" +
     p.id +
     (activeColor ? `?color=${encodeURIComponent(activeColor)}` : "")
-  const cardImage =
-    (activeColor && p.colorGalleries?.[activeColor]?.[0]) || p.images[0]
-  const isNew = Date.now() - new Date(p.createdAt) <= 30 * 24 * 60 * 60 * 1000
+  const cardImage = cardThumb(
+    (activeColor && p.colorGalleries?.[activeColor]?.[0]) || p.images[0],
+  )
+  const isNew = getNewArrivalIds(data.products).has(p.id)
   let variants = data.productVariants.filter(
     (v) => v.productId === p.id && v.stockQty > 0,
   )
@@ -9591,6 +9809,7 @@ function Catalog() {
             ?.productId === product.id,
       )
       .reduce((total, item) => total + item.qty, 0)
+  const newArrivalIds = getNewArrivalIds(data.products)
   const matches = (product, excluded = "") => {
     const productVariants = data.productVariants.filter(
       (variant) => variant.productId === product.id,
@@ -9599,6 +9818,7 @@ function Catalog() {
     const query = get("q").toLowerCase()
     return (
       product.status === "active" &&
+      (get("collection") !== "new" || newArrivalIds.has(product.id)) &&
       (product.name.toLowerCase().includes(query) ||
         brand?.name.toLowerCase().includes(query)) &&
       (excluded === "gender" ||
@@ -9655,6 +9875,9 @@ function Catalog() {
   const activeKidsGroup =
     KIDS_SIZE_GROUPS.find((group) => group.name === kidsSizeGroup) ||
     KIDS_SIZE_GROUPS[0]
+  const activeProductIds = new Set(
+    data.products.filter((p) => p.status === "active").map((p) => p.id),
+  )
   const sizes = isKidsPage
     ? activeKidsGroup.sizes
     : isMenPage
@@ -9663,7 +9886,13 @@ function Catalog() {
         ? EU_SIZES.Women
         : selected.gender.includes("Unisex")
           ? EU_SIZES.Unisex
-          : numberRange(35, 47)
+          : [
+              ...new Set(
+                data.productVariants
+                  .filter((v) => activeProductIds.has(v.productId))
+                  .map((v) => v.size),
+              ),
+            ].sort((a, b) => a - b)
   const colors = [
     ...new Set(data.productVariants.map((variant) => variant.color)),
   ]
@@ -9707,7 +9936,9 @@ function Catalog() {
           ? "Men"
           : selected.gender[0] === "Female"
             ? "Women"
-            : "Unisex"
+            : selected.gender[0] === "Kids"
+              ? "Kids"
+              : "Unisex"
         : selected.category.length === 1
           ? data.categories.find((item) => item.id === selected.category[0])
               ?.name
@@ -11025,6 +11256,27 @@ function Checkout() {
     }
     setAddrErrors({})
     setPlacing(true)
+    if (payment !== "Cash on Delivery") {
+      const pmRes = await run(async () => {
+        return db.createPaymongoCheckout({
+          organizationId: data.organization?.[0]?.id,
+          items: selected.map((c) => ({ variantId: c.variantId, qty: c.qty })),
+          paymentMethod: payment,
+          courier,
+          deliveryAddress: address.street,
+          deliveryCity: address.city,
+          deliveryProvince: address.province,
+          contactNumber: address.phone,
+        })
+      }, "Redirecting to PayMongo checkout...")
+      if (pmRes?.checkout_url) {
+        await setCartSaved(cart.filter((c) => !c.selected))
+        window.location.href = pmRes.checkout_url
+        return
+      }
+      setPlacing(false)
+      return
+    }
     let result = await run(async () => {
       const order = await db.saveSale(
         {
@@ -11267,7 +11519,7 @@ function Checkout() {
               04 / Payment method
             </h3>
             <p className="muted" style={{ fontSize: 12 }}>
-              Simulated payment — no real charge will be made.
+              You will be redirected to PayMongo Hosted Checkout to complete your payment.
             </p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               {settings.paymentMethods
@@ -11729,49 +11981,77 @@ function MyOrders() {
           </div>
         </Modal>
       )}
-      {detail && (
-        <Modal title="Track your order" onClose={() => setDetail(null)}>
-          <p>
-            Order #{detail.id.slice(0, 8)} ·{" "}
-            <Status
-              value={data.transactions.find((t) => t.id === detail.id)?.status}
-            />
-          </p>
-          <p className="muted">
-            Courier: {detail.courier || "Pending"}
-            <br />
-            Tracking number:{" "}
-            {data.transactions.find((t) => t.id === detail.id)
-              ?.trackingNumber || "Generated when shipped"}
-          </p>
-          <div className="divider" />
-          {[
-            "Order Placed",
-            "Processing",
-            "Shipped",
-            "Out for Delivery",
-            "Delivered",
-          ].map((step, i) => {
-            let t = data.transactions.find((x) => x.id === detail.id)
-            return (
-              <div
-                className="progress-line"
-                style={{ opacity: i <= (t.trackingStage || 0) ? 1 : 0.35 }}
-              >
-                <strong>{step}</strong>
+      {detail && (() => {
+        const liveTx = data.transactions.find((t) => t.id === detail.id) || detail
+        const unifiedStage = adminOrderLabel(liveTx)
+        const txHistory = (data.orderStatusHistory || [])
+          .filter((h) => h.transactionId === detail.id)
+          .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))
+        const stageSteps = [
+          { key: "Placed", label: "Order Placed" },
+          { key: "Packed", label: "Packed" },
+          { key: "Shipped", label: "Shipped" },
+          { key: "Out for Delivery", label: "Out for Delivery" },
+          { key: "Delivered", label: "Delivered" },
+        ]
+        const stageIdx = stageSteps.findIndex((s) => s.key === unifiedStage)
+        const isTerminalEnd = unifiedStage === "Cancelled" || unifiedStage === "Refunded"
+        return (
+          <Modal title="Track your order" onClose={() => setDetail(null)}>
+            <p>
+              Order #{detail.id.slice(0, 8)} ·{" "}
+              <Status value={unifiedStage} />
+            </p>
+            <p className="muted">
+              Courier: {liveTx.courier || "Pending"}
+              <br />
+              Tracking number:{" "}
+              {liveTx.trackingNumber || "Generated when shipped"}
+            </p>
+            <div className="divider" />
+            {isTerminalEnd ? (
+              <div className="progress-line" style={{ borderColor: "#C94A3D" }}>
+                <strong style={{ color: "#C94A3D" }}>{unifiedStage}</strong>
               </div>
-            )
-          })}
-          <h3>Status updates</h3>
-          {data.orderStatusHistory
-            .filter((h) => h.transactionId === detail.id)
-            .map((h) => (
-              <p className="muted">
-                {datetime(h.date)} · {h.status} · {roleLabel(h.changedByRole)}
-              </p>
-            ))}
-        </Modal>
-      )}
+            ) : (
+              stageSteps.map((step, i) => {
+                const histEntry = txHistory.find((h) => h.status === step.key)
+                const isDone = Boolean(histEntry) || (stageIdx >= 0 && i <= stageIdx)
+                const isCurrent = stageIdx === i
+                return (
+                  <div
+                    key={step.key}
+                    className="progress-line"
+                    style={{
+                      opacity: isDone ? 1 : 0.35,
+                      borderColor: isDone ? "#D9822B" : "#36363a",
+                    }}
+                  >
+                    <strong style={{ color: isCurrent ? "#D9822B" : isDone ? "#fff" : undefined }}>
+                      {step.label}
+                    </strong>
+                    {histEntry?.date && (
+                      <div className="muted" style={{ fontSize: 11 }}>
+                        {datetime(histEntry.date)}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
+            <h3 style={{ marginTop: 18 }}>Status updates</h3>
+            {txHistory.length === 0 ? (
+              <p className="muted">No status updates yet.</p>
+            ) : (
+              txHistory.map((h) => (
+                <p key={h.id} className="muted">
+                  {datetime(h.date)} · {h.status} · {roleLabel(h.changedByRole)}
+                </p>
+              ))
+            )}
+          </Modal>
+        )
+      })()}
       {receipt && (
         <ReceiptView
           transaction={receipt}
