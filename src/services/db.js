@@ -314,7 +314,42 @@ export async function one(table, id) {
   return (store[table] || []).find((x) => x.id === id)
 }
 
-export async function add() {
+export async function add(table, payload) {
+  if (table === "reviews" && payload) {
+    const orgId = await ensureOrgId()
+    const { data, error } = await supabase
+      .from("reviews")
+      .insert({
+        organization_id: orgId,
+        product_id: payload.productId,
+        customer_id: payload.customerId,
+        rating: Number(payload.rating),
+        comment: payload.comment || "",
+        date: payload.date || new Date().toISOString(),
+        reply: payload.reply || "",
+      })
+      .select("*")
+      .single()
+    if (error) throw new Error(error.message || "Could not submit review.")
+    const revRows = await fetchAll("reviews", orgId).catch(() => [])
+    if (revRows.length) {
+      store.reviews = revRows.map((r) => ({
+        id: r.id,
+        organizationId: r.organization_id,
+        productId: r.product_id,
+        customerId: r.customer_id,
+        rating: r.rating,
+        comment: r.comment || "",
+        date: r.date,
+        reply: r.reply || "",
+        repliedByStaffId: r.replied_by_staff_id,
+        repliedAt: r.replied_at,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+      }))
+    }
+    return data
+  }
   throw Error(STAGE_B_MSG)
 }
 export async function update() {
@@ -506,7 +541,7 @@ async function loadOrderData(orgId, role = "") {
   const key = `${orgId}:${role || ""}`
   const run = (async () => {
   const isStaff = role === "owner" || role === "staff" || role === "super_admin"
-  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows, custRows] = await Promise.all([
+  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows, custRows, inqRows, revRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
       return []
@@ -531,7 +566,44 @@ async function loadOrderData(orgId, role = "") {
     isStaff ? fetchAll("activity_logs", orgId, "date").catch(() => []) : Promise.resolve([]),
     isStaff ? fetchAll("staff_members", orgId).catch(() => []) : Promise.resolve([]),
     isStaff ? fetchAll("customers", orgId).catch(() => []) : Promise.resolve([]),
+    fetchAll("inquiries", orgId, "date").catch((err) => {
+      console.error("[db] fetchAll(inquiries) failed:", err)
+      return []
+    }),
+    fetchAll("reviews", orgId, "date").catch(() => []),
   ])
+  store.inquiries = (inqRows || []).map((i) => ({
+    id: i.id,
+    organizationId: i.organization_id,
+    customerId: i.customer_id,
+    subject: i.subject || "",
+    message: i.message || "",
+    date: i.date,
+    status: i.status || "Open",
+    reply: i.reply || "",
+    repliedByStaffId: i.replied_by_staff_id || null,
+    repliedAt: i.replied_at || null,
+    orderId: i.order_id || null,
+    productId: i.product_id || null,
+    createdAt: i.created_at,
+    updatedAt: i.updated_at,
+  }))
+  if (Array.isArray(revRows) && revRows.length > 0) {
+    store.reviews = revRows.map((r) => ({
+      id: r.id,
+      organizationId: r.organization_id,
+      productId: r.product_id,
+      customerId: r.customer_id,
+      rating: r.rating,
+      comment: r.comment || "",
+      date: r.date,
+      reply: r.reply || "",
+      repliedByStaffId: r.replied_by_staff_id,
+      repliedAt: r.replied_at,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }))
+  }
   if (isStaff && Array.isArray(custRows) && custRows.length > 0) {
     store.customers = custRows.map((c) => ({
       id: c.id,
@@ -1437,74 +1509,62 @@ export async function saveOrganization(orgIdOrPayload, maybePayload) {
   return data
 }
 
-export async function saveFeedbackReply(inquiryId, reply, staffId = null) {
-  const orgId = activeOrgId || store.organization[0]?.id
-  const { data, error } = await supabase
-    .from("inquiries")
-    .update({
-      reply,
-      replied_by_staff_id: staffId,
-      status: "Resolved",
-    })
-    .eq("id", inquiryId)
-    .eq("organization_id", orgId)
-    .select()
-    .single()
-  if (error) throw new Error(error.message)
-  if (store.organization[0]?.id === data.id) {
-    store.organization[0] = {
-      ...store.organization[0],
-      name: data.name,
-      businessName: data.business_name || data.name,
-      tagline: data.tagline || "",
-      address: data.address || "",
-      phone: data.phone || "",
-      email: data.email || "",
-      settings: data.settings,
-    }
+export async function saveFeedbackReply(table, recordId, reply, actor = null) {
+  const orgId = await ensureOrgId()
+  const targetTable = table === "reviews" ? "reviews" : "inquiries"
+  const patch = {
+    reply: String(reply || "").trim(),
+    replied_by_staff_id: actor?.id || null,
+    replied_at: new Date().toISOString(),
+    ...(targetTable === "inquiries" ? { status: "Resolved" } : {}),
   }
+  const { data, error } = await supabase
+    .from(targetTable)
+    .update(patch)
+    .eq("id", recordId)
+    .eq("organization_id", orgId)
+    .select("*")
+    .single()
+  if (error) throw new Error(error.message || "Could not save reply.")
+  await loadOrderData(orgId, actor?.role || "staff")
   return data
 }
 
 export async function setInquiryStatus(inquiryId, status) {
-  const orgId = activeOrgId || store.organization[0]?.id
+  const orgId = await ensureOrgId()
   const { data, error } = await supabase
     .from("inquiries")
     .update({ status })
     .eq("id", inquiryId)
     .eq("organization_id", orgId)
-    .select()
+    .select("*")
     .single()
-  if (error) throw new Error(error.message)
-  if (store.organization[0]?.id === data.id) {
-    store.organization[0] = {
-      ...store.organization[0],
-      name: data.name,
-      businessName: data.business_name || data.name,
-      tagline: data.tagline || "",
-      address: data.address || "",
-      phone: data.phone || "",
-      email: data.email || "",
-      settings: data.settings,
-    }
-  }
+  if (error) throw new Error(error.message || "Could not update inquiry status.")
+  await loadOrderData(orgId, "staff")
   return data
 }
+
 export async function saveInquiry(payload) {
-  const orgId = activeOrgId || store.organization[0]?.id
+  const orgId = await ensureOrgId()
+  if (!orgId) throw new Error("Store organization is not loaded.")
+  const subject = String(payload?.subject || "").trim() || "General inquiry"
+  const message = String(payload?.message || payload?.comment || "").trim()
+  if (!message) throw new Error("Inquiry message is required.")
   const { data, error } = await supabase
     .from("inquiries")
     .insert({
       organization_id: orgId,
-      customer_id: payload.customerId || null,
-      transaction_id: payload.transactionId || null,
-      rating: payload.rating || null,
-      message: payload.message || payload.comment || "",
+      customer_id: payload.customerId,
+      subject,
+      message,
+      order_id: payload.orderId || null,
+      product_id: payload.productId || null,
       status: "Open",
     })
     .select("*")
     .single()
-  if (error) throw new Error(error.message)
+  if (error) throw new Error(error.message || "Could not send inquiry.")
+  await loadOrderData(orgId, "customer")
   return data
 }
 let cartSaveQueue = Promise.resolve()
