@@ -2670,7 +2670,41 @@ function StaffShell({ productEditor = "" }) {
             </div>
             <details className="user-menu">
               <summary>
-                <CircleUserRound size={24} />
+                {user?.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name || "Profile"}
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: "50%",
+                      objectFit: "cover",
+                      border: "1px solid #333",
+                    }}
+                  />
+                ) : (
+                  <span
+                    style={{
+                      width: 24,
+                      height: 24,
+                      borderRadius: "50%",
+                      background: "#641B33",
+                      color: "#fff",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {(user?.name || user?.email || "S")
+                      .split(/\s+/)
+                      .filter(Boolean)
+                      .slice(0, 2)
+                      .map((w) => w[0]?.toUpperCase())
+                      .join("") || "S"}
+                  </span>
+                )}
                 <span className="hide-mobile">{(user?.name || user?.email || "Staff").split(" ")[0]}</span>
                 <ChevronDown size={14} />
               </summary>
@@ -8851,8 +8885,17 @@ function MyInquiries() {
 function Profile() {
   const { user, run, data, refresh } = useApp()
   const [form, setForm] = useState({ ...user })
+  const [photoFile, setPhotoFile] = useState(null)
+  const [photoPreview, setPhotoPreview] = useState(user?.avatarUrl || "")
   const [pass, setPass] = useState({ old: "", next: "", confirm: "" })
   const table = user.role === "customer" ? "customers" : "staff"
+  const initials =
+    (user?.name || user?.email || "S")
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase())
+      .join("") || "S"
   return (
     <>
       <Heading
@@ -8902,10 +8945,17 @@ function Profile() {
                   })
                   await refresh()
                 } else {
+                  let avatarUrl = user?.avatarUrl || ""
+                  if (photoFile) {
+                    avatarUrl = await db.uploadStaffAvatar(photoFile)
+                  }
                   const updatedUser = await db.saveStaffProfile({
                     name: form.name,
                     phone: form.phone || "",
+                    avatarUrl: photoFile ? avatarUrl : undefined,
                   })
+                  setPhotoFile(null)
+                  setPhotoPreview(updatedUser.avatarUrl || avatarUrl || "")
                   await refresh(false, updatedUser)
                 }
                 await db.log(user, "Updated profile", "Profile")
@@ -8936,12 +8986,63 @@ function Profile() {
             ) : (
               <>
                 <Field label="Photo">
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled
-                  />
-                  <small className="muted">Photo upload coming soon</small>
+                  <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 6 }}>
+                    {photoPreview ? (
+                      <img
+                        src={photoPreview}
+                        alt={user?.name || "Profile"}
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: "50%",
+                          objectFit: "cover",
+                          border: "1px solid #333",
+                        }}
+                      />
+                    ) : (
+                      <span
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: "50%",
+                          background: "#641B33",
+                          color: "#fff",
+                          fontSize: 16,
+                          fontWeight: 700,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {initials}
+                      </span>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (!file) return
+                        if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+                          run(() => {
+                            throw Error("Only JPEG, PNG, or WebP images are allowed.")
+                          })
+                          event.target.value = ""
+                          return
+                        }
+                        if (file.size > 2 * 1024 * 1024) {
+                          run(() => {
+                            throw Error("Photo must be 2 MB or smaller.")
+                          })
+                          event.target.value = ""
+                          return
+                        }
+                        setPhotoFile(file)
+                        setPhotoPreview(URL.createObjectURL(file))
+                      }}
+                    />
+                  </div>
+                  <small className="muted">JPEG, PNG, or WebP up to 2 MB.</small>
                 </Field>
                 <Field label="Full name">
                   <input

@@ -468,6 +468,7 @@ async function buildAppUser(authUser) {
     name,
     email,
     phone: staffRow?.phone || profile.phone || "",
+    avatarUrl: profile.avatar_url || "",
     status: profile.status,
   }
 }
@@ -1738,22 +1739,70 @@ export async function verifyAndChangePassword(email, currentPassword, newPasswor
   return changePassword(newPassword)
 }
 
-export async function saveStaffProfile({ name, phone }) {
+export async function uploadStaffAvatar(file) {
+  if (!file) throw new Error("Please select an image file.")
+  const allowed = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+  }
+  const ext = allowed[file.type]
+  if (!ext) {
+    throw new Error("Only JPEG, PNG, or WebP images are allowed.")
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error("Photo must be 2 MB or smaller.")
+  }
+  const { data: { user: authUser } } = await supabase.auth.getUser()
+  if (!authUser?.id) throw new Error("Not authenticated.")
+
+  const targetName = `avatar.${ext}`
+  const targetPath = `${authUser.id}/${targetName}`
+
+  const { data: existing } = await supabase.storage
+    .from("avatars")
+    .list(authUser.id)
+  const orphans = (existing || [])
+    .filter((f) => f.name && f.name !== targetName)
+    .map((f) => `${authUser.id}/${f.name}`)
+  if (orphans.length > 0) {
+    await supabase.storage.from("avatars").remove(orphans)
+  }
+
+  const { error: upErr } = await supabase.storage
+    .from("avatars")
+    .upload(targetPath, file, { upsert: true, contentType: file.type })
+  if (upErr) throw new Error(upErr.message || "Could not upload photo.")
+
+  const { data: urlData } = supabase.storage
+    .from("avatars")
+    .getPublicUrl(targetPath)
+  const publicUrl = urlData?.publicUrl
+  if (!publicUrl) throw new Error("Could not get photo URL.")
+  return `${publicUrl}?t=${Date.now()}`
+}
+
+export async function saveStaffProfile({ name, phone, avatarUrl }) {
   const { data: { user: authUser } } = await supabase.auth.getUser()
   if (!authUser?.id) throw new Error("Not authenticated.")
   const cleanName = String(name || "").trim()
   const cleanPhone = String(phone || "").trim()
   if (!cleanName) throw new Error("Full name is required.")
 
+  const profilePatch = { full_name: cleanName, phone: cleanPhone }
+  if (avatarUrl !== undefined) {
+    profilePatch.avatar_url = avatarUrl
+  }
+
   const { error: profErr } = await supabase
     .from("profiles")
-    .update({ full_name: cleanName, phone: cleanPhone })
+    .update(profilePatch)
     .eq("id", authUser.id)
   if (profErr) throw new Error(profErr.message || "Could not update profile.")
 
   const { data: profile } = await supabase
     .from("profiles")
-    .select("role, organization_id")
+    .select("role, organization_id, avatar_url")
     .eq("id", authUser.id)
     .single()
 
@@ -1771,7 +1820,12 @@ export async function saveStaffProfile({ name, phone }) {
     await loadOrderData(orgId, profile?.role === "org_owner" ? "owner" : "staff")
   }
   const updatedUser = await buildAppUser(authUser)
-  return { ...updatedUser, name: cleanName, phone: cleanPhone }
+  return {
+    ...updatedUser,
+    name: cleanName,
+    phone: cleanPhone,
+    avatarUrl: profile?.avatar_url || avatarUrl || updatedUser.avatarUrl || "",
+  }
 }
 
 export async function createPaymongoCheckout(payload) {
