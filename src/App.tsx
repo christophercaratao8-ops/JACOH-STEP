@@ -9359,12 +9359,30 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
                 <div className="card account-menu">
                   {user ? (
                     <>
-                      {[
-                        ["My Orders", "orders"],
-                        ["My Inquiries", "inquiries"],
-                        ["Contact us", "inquiries?ask=1"],
-                        ["Profile", "profile"],
-                      ].map(([label, path]) => (
+                      {["owner", "staff", "super_admin"].includes(user.role) ? (
+                        <>
+                          <Link
+                            to="/admin/dashboard"
+                            onClick={() => setAccount(false)}
+                            className="nav-link"
+                          >
+                            Go to Dashboard
+                          </Link>
+                          <Link
+                            to="/staff/profile"
+                            onClick={() => setAccount(false)}
+                            className="nav-link"
+                          >
+                            My Account
+                          </Link>
+                        </>
+                      ) : (
+                        [
+                          ["My Orders", "orders"],
+                          ["My Inquiries", "inquiries"],
+                          ["Contact us", "inquiries?ask=1"],
+                          ["Profile", "profile"],
+                        ].map(([label, path]) => (
                         <Link
                           key={path}
                           to={"/shop/" + path}
@@ -9386,7 +9404,7 @@ function StoreShell({ productRoute = false, publicSection = "" }) {
                             <span className="badge">{unreadReplies}</span>
                           )}
                         </Link>
-                      ))}
+                      )))}
                       <button
                         onClick={() => {
                           setAccount(false)
