@@ -4456,7 +4456,12 @@ function Customers() {
     if (result) setEditing(false)
   }
   const customerStats = (c) => {
-    const orders = data.transactions.filter((t) => t.customerId === c.id)
+    const orders = data.transactions.filter(
+      (t) =>
+        t.customerId === c.id &&
+        !t.isTest &&
+        !String(t.recordNumber || "").startsWith("SEED-"),
+    )
     return {
       orders,
       total: orders
@@ -4497,6 +4502,20 @@ function Customers() {
             <option key={item}>{item}</option>
           ))}
         </select>
+        {(search || status || type) && (
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              setSearch("")
+              setStatus("")
+              setType("")
+              setPage(1)
+            }}
+          >
+            Clear filters
+          </button>
+        )}
       </div>
       <div className="table-wrap">
         <table>

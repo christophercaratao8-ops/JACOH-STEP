@@ -506,7 +506,7 @@ async function loadOrderData(orgId, role = "") {
   const key = `${orgId}:${role || ""}`
   const run = (async () => {
   const isStaff = role === "owner" || role === "staff" || role === "super_admin"
-  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows] = await Promise.all([
+  const [txRows, itemRows, histRows, refundRows, supRows, batchRows, soRows, soiRows, srRows, logRows, staffRows, custRows] = await Promise.all([
     fetchAll("transactions", orgId).catch((err) => {
       console.error("[db] fetchAll(transactions) failed:", err)
       return []
@@ -530,7 +530,26 @@ async function loadOrderData(orgId, role = "") {
     isStaff ? fetchAll("stock_received", orgId).catch(() => []) : Promise.resolve([]),
     isStaff ? fetchAll("activity_logs", orgId, "date").catch(() => []) : Promise.resolve([]),
     isStaff ? fetchAll("staff_members", orgId).catch(() => []) : Promise.resolve([]),
+    isStaff ? fetchAll("customers", orgId).catch(() => []) : Promise.resolve([]),
   ])
+  if (isStaff && Array.isArray(custRows) && custRows.length > 0) {
+    store.customers = custRows.map((c) => ({
+      id: c.id,
+      organizationId: c.organization_id,
+      profileId: c.profile_id || null,
+      firstName: c.first_name || "",
+      lastName: c.last_name || "",
+      email: c.email || "",
+      phone: c.phone || "",
+      address: c.address || "",
+      city: c.city || "",
+      province: c.province || "",
+      type: c.type || (c.is_walk_in ? "Walk-in" : "Registered"),
+      isWalkIn: Boolean(c.is_walk_in),
+      status: c.status || "active",
+      createdAt: c.created_at,
+    }))
+  }
   store.staff = (staffRows || []).map((s) => ({
     id: s.id,
     organizationId: s.organization_id,
