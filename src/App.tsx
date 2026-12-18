@@ -1978,14 +1978,33 @@ function ForgotPassword() {
   const navigate = useNavigate()
   const [email, setEmail] = useState("")
   const [error, setError] = useState("")
-  const submit = (event) => {
+  const [submitting, setSubmitting] = useState(false)
+  const submit = async (event) => {
     event.preventDefault()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (submitting) return
+    const cleanEmail = email.trim()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError("Please enter a valid email address")
       return
     }
-    sessionStorage.setItem("jacoh-reset-email", email)
-    navigate("/check-email", { state: { email } })
+    setSubmitting(true)
+    setError("")
+    try {
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
+        cleanEmail,
+        { redirectTo: `${window.location.origin}/reset-password` },
+      )
+      if (resetErr) {
+        setError(resetErr.message || "Could not send reset link. Please try again.")
+        return
+      }
+      sessionStorage.setItem("jacoh-reset-email", cleanEmail)
+      navigate("/check-email", { state: { email: cleanEmail } })
+    } catch (err) {
+      setError(err?.message || "Could not send reset link. Please try again.")
+    } finally {
+      setSubmitting(false)
+    }
   }
   return (
     <AuthRecoveryLayout
@@ -2011,9 +2030,9 @@ function ForgotPassword() {
         </Field>
         <button
           className="btn primary recovery-primary"
-          disabled={!email.trim()}
+          disabled={!email.trim() || submitting}
         >
-          Send Reset Link <ArrowRight size={17} />
+          {submitting ? "Sending..." : <>Send Reset Link <ArrowRight size={17} /></>}
         </button>
       </form>
       <Link className="auth-accent-link recovery-back" to="/login">
@@ -2026,10 +2045,26 @@ function CheckEmail() {
   const navigate = useNavigate()
   const { notify } = useApp()
   const location = useLocation()
+  const [resending, setResending] = useState(false)
   const email =
     location.state?.email ||
     sessionStorage.getItem("jacoh-reset-email") ||
     "your email"
+  const handleResend = async () => {
+    if (resending || !email.includes("@")) return
+    setResending(true)
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      })
+      if (error) notify(error.message || "Could not resend reset link.")
+      else notify("Password reset link resent.")
+    } catch (err) {
+      notify(err?.message || "Could not resend reset link.")
+    } finally {
+      setResending(false)
+    }
+  }
   return (
     <AuthRecoveryLayout
       icon={<Mail size={25} />}
@@ -2046,9 +2081,10 @@ function CheckEmail() {
         Didn't receive it?{" "}
         <button
           className="auth-accent-link recovery-link-button"
-          onClick={() => notify("Password reset link resent.")}
+          disabled={resending}
+          onClick={handleResend}
         >
-          Resend
+          {resending ? "Sending..." : "Resend"}
         </button>
       </p>
       <Link className="auth-accent-link recovery-back" to="/login">
@@ -2061,8 +2097,45 @@ function ResetPassword() {
   const navigate = useNavigate()
   const [form, setForm] = useState({ password: "", confirm: "" })
   const [errors, setErrors] = useState({})
+  const [checkingSession, setCheckingSession] = useState(true)
+  const [hasRecoverySession, setHasRecoverySession] = useState(false)
+  const [sessionError, setSessionError] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""))
+    const urlError = hashParams.get("error_description")
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return
+      if (event === "PASSWORD_RECOVERY" || session) {
+        setHasRecoverySession(true)
+        setSessionError("")
+        setCheckingSession(false)
+      }
+    })
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return
+      if (data?.session) {
+        setHasRecoverySession(true)
+        setSessionError("")
+      } else {
+        setSessionError(
+          urlError ||
+            "This password reset link is invalid or has expired. Please request a new one.",
+        )
+      }
+      setCheckingSession(false)
+    })
+    return () => {
+      active = false
+      authListener?.subscription?.unsubscribe()
+    }
+  }, [])
+
   const submit = async (event) => {
     event.preventDefault()
+    if (submitting) return
     const nextErrors = {}
     if (!/^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(form.password))
       nextErrors.password =
@@ -2073,57 +2146,81 @@ function ResetPassword() {
       setErrors(nextErrors)
       return
     }
-    const email = sessionStorage.getItem("jacoh-reset-email")?.toLowerCase()
-    if (email) {
-      for (const table of ["customers", "staff"]) {
-        const account = (await db.list(table)).find(
-          (item) => item.email.toLowerCase() === email,
-        )
-        if (account)
-          await db.update(table, account.id, {
-            passwordHash: db.hash(form.password),
-          })
+    setSubmitting(true)
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: form.password,
+      })
+      if (error) {
+        setErrors({
+          password:
+            error.message || "Could not update password. Please request a new link.",
+        })
+        return
       }
+      sessionStorage.removeItem("jacoh-reset-email")
+      await supabase.auth.signOut().catch(() => null)
+      navigate("/password-updated", { replace: true })
+    } catch (err) {
+      setErrors({
+        password:
+          err?.message || "Could not update password. Please request a new link.",
+      })
+    } finally {
+      setSubmitting(false)
     }
-    sessionStorage.removeItem("jacoh-reset-email")
-    navigate("/password-updated")
   }
   return (
     <AuthRecoveryLayout
       title="RESET PASSWORD"
       subtitle="Create a new password for your account."
     >
-      <form className="recovery-form" onSubmit={submit}>
-        <RecoveryPasswordField
-          label="New password"
-          placeholder="Enter new password"
-          value={form.password}
-          error={errors.password}
-          onChange={(password) => {
-            setForm({ ...form, password })
-            setErrors({ ...errors, password: "" })
-          }}
-        />
-        <RecoveryPasswordField
-          label="Confirm new password"
-          placeholder="Confirm new password"
-          value={form.confirm}
-          error={errors.confirm}
-          onChange={(confirm) => {
-            setForm({ ...form, confirm })
-            setErrors({ ...errors, confirm: "" })
-          }}
-        />
-        <small className="muted recovery-helper">
-          At least 8 characters, with a number and a symbol
-        </small>
-        <button
-          className="btn primary recovery-primary"
-          disabled={!form.password || !form.confirm}
-        >
-          Reset Password <ArrowRight size={17} />
-        </button>
-      </form>
+      {checkingSession ? (
+        <p className="muted">Verifying reset link...</p>
+      ) : !hasRecoverySession ? (
+        <div className="recovery-form">
+          <small className="form-error">{sessionError}</small>
+          <Link
+            className="btn primary recovery-primary"
+            to="/forgot-password"
+            style={{ marginTop: 14 }}
+          >
+            Request New Reset Link <ArrowRight size={17} />
+          </Link>
+        </div>
+      ) : (
+        <form className="recovery-form" onSubmit={submit}>
+          <RecoveryPasswordField
+            label="New password"
+            placeholder="Enter new password"
+            value={form.password}
+            error={errors.password}
+            onChange={(password) => {
+              setForm({ ...form, password })
+              setErrors({ ...errors, password: "" })
+            }}
+          />
+          <RecoveryPasswordField
+            label="Confirm new password"
+            placeholder="Confirm new password"
+            value={form.confirm}
+            error={errors.confirm}
+            onChange={(confirm) => {
+              setForm({ ...form, confirm })
+              setErrors({ ...errors, confirm: "" })
+            }}
+          />
+          <small className="muted recovery-helper">
+            At least 8 characters, with a number and a symbol
+          </small>
+          <button
+            className="btn primary recovery-primary"
+            disabled={!form.password || !form.confirm || submitting}
+          >
+            {submitting ? "Updating..." : <>Reset Password <ArrowRight size={17} /></>}
+          </button>
+        </form>
+      )}
       <Link className="auth-accent-link recovery-back" to="/login">
         ← Back to Log In
       </Link>
