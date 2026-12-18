@@ -514,18 +514,38 @@ export async function signup(portal, data) {
     throw Error("Enter a valid Philippine mobile number.")
 
   const fullName = `${data.firstName.trim()} ${data.lastName.trim()}`.trim()
+  const cleanEmail = data.email.trim().toLowerCase()
   const { data: authData, error: signUpErr } = await supabase.auth.signUp({
-    email: data.email.trim().toLowerCase(),
+    email: cleanEmail,
     password: data.password,
-    options: { data: { full_name: fullName } },
+    options: {
+      data: { full_name: fullName },
+      emailRedirectTo: `${window.location.origin}/shop`,
+    },
   })
   if (signUpErr) throw new Error(signUpErr.message)
   if (!authData.user) throw new Error("Sign up failed.")
 
-  if (authData.session && activeOrgId) {
+  if (!authData.session) {
+    return { needsConfirmation: true, email: authData.user.email || cleanEmail }
+  }
+
+  if (activeOrgId) {
     await supabase.rpc("ensure_jacoh_customer_profile")
   }
   return buildAppUser(authData.user)
+}
+
+export async function resendSignupConfirmation(email) {
+  const cleanEmail = String(email || "").trim().toLowerCase()
+  if (!cleanEmail) throw new Error("Email is required.")
+  const { error } = await supabase.auth.resend({
+    type: "signup",
+    email: cleanEmail,
+    options: { emailRedirectTo: `${window.location.origin}/shop` },
+  })
+  if (error) throw new Error(error.message || "Could not resend confirmation email.")
+  return true
 }
 
 let orderDataPromise = null
