@@ -1864,6 +1864,34 @@ export async function manageStaff(staffId, action, payload = {}) {
   return data
 }
 
+export async function inviteStaff({ name, email, phone, organizationId } = {}) {
+  const { data: { session } } = await supabase.auth.getSession()
+  if (!session?.access_token) throw new Error("Please log in to continue.")
+  const resp = await fetch("/api/staff/invite", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${session.access_token}`,
+    },
+    body: JSON.stringify({ name, email, phone, organizationId }),
+  })
+  const json = await resp.json().catch(() => ({}))
+  if (!resp.ok || !json?.staff) {
+    throw new Error(json?.error || "Could not send staff invite.")
+  }
+  const orgId = json.staff.organization_id || organizationId || (await ensureOrgId())
+  if (orgId) {
+    await loadOrderData(orgId, "owner")
+  }
+  return json.staff
+}
+
+export async function activateOwnStaffAccount() {
+  const { data, error } = await supabase.rpc("activate_own_staff_account")
+  if (error) throw new Error(error.message || "Could not activate staff account.")
+  return data
+}
+
 export async function createPaymongoCheckout(payload) {
   const { data: { session } } = await supabase.auth.getSession()
   if (!session?.access_token) throw new Error("Please log in to continue.")
