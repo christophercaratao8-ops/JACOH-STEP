@@ -322,6 +322,9 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
   const anatomyRef = useRef<HTMLDivElement | null>(null)
   const tiltRef = useRef<HTMLDivElement | null>(null)
   const manualRef = useRef(false)
+  const autoPlayingRef = useRef(false)
+  const [autoPlaying, setAutoPlaying] = useState(false)
+  const [zoomFocus, setZoomFocus] = useState(false)
 
   const canTiltHero = () => {
     if (typeof window === "undefined") return false
@@ -489,11 +492,30 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
   }, [])
 
   useEffect(() => {
+    const syncHeaderVars = () => {
+      const headerEl = document.querySelector(".store-header") as HTMLElement | null
+      const lightsEl = document.querySelector(".fairy-lights-strip") as HTMLElement | null
+      if (headerEl) {
+        document.documentElement.style.setProperty("--header-h", `${headerEl.offsetHeight}px`)
+      }
+      if (lightsEl) {
+        document.documentElement.style.setProperty("--lights-h", `${lightsEl.offsetHeight}px`)
+      }
+    }
+    syncHeaderVars()
+    window.addEventListener("resize", syncHeaderVars)
+    return () => window.removeEventListener("resize", syncHeaderVars)
+  }, [])
+
+  useEffect(() => {
     const onScroll = () => {
-      if (manualRef.current || !anatomyRef.current) return
+      if (autoPlayingRef.current || !anatomyRef.current) return
       const rect = anatomyRef.current.getBoundingClientRect()
-      const dist = Math.max(1, anatomyRef.current.offsetHeight - window.innerHeight * 0.55)
-      const prog = Math.max(0, Math.min(1, (-rect.top + window.innerHeight * 0.25) / dist))
+      const vh = window.innerHeight
+      const start = vh * 0.72
+      const end = vh * 0.12
+      const prog = Math.max(0, Math.min(1, (start - rect.top) / Math.max(1, start - end)))
+      setExploded(false)
       setAssemblyPct(Math.round(prog * 100))
     }
     window.addEventListener("scroll", onScroll, { passive: true })
@@ -503,25 +525,45 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
 
   const runAutoplay = () => {
     manualRef.current = true
+    autoPlayingRef.current = true
+    setAutoPlaying(true)
+    setZoomFocus(true)
     setExploded(false)
-    const start = performance.now()
-    const step = (now: number) => {
-      const t = Math.min(1, (now - start) / 1800)
-      setAssemblyPct(Math.round(t * 100))
-      if (t < 1 && manualRef.current) requestAnimationFrame(step)
+    if (tiltRef.current) {
+      tiltRef.current.style.transform = "rotateY(0deg) rotateX(0deg)"
     }
-    requestAnimationFrame(step)
+    const steps = [12, 38, 63, 100]
+    let i = 0
+    setAssemblyPct(steps[0])
+    const timer = window.setInterval(() => {
+      i += 1
+      if (i >= steps.length) {
+        window.clearInterval(timer)
+        autoPlayingRef.current = false
+        setAutoPlaying(false)
+        return
+      }
+      setAssemblyPct(steps[i])
+    }, 1100)
   }
 
   const p = exploded ? 0 : assemblyPct / 100
   const inv = 1 - p
   const stepIdx = Math.min(3, Math.floor(p * 4))
+  const stepProgressPct = (stepIdx + 1) * 25
   const stepLabels = [
-    "01 / 04 — Outsole & Grip",
-    "02 / 04 — Midsole Cushioning",
-    "03 / 04 — Premium Upper & Gold Trim",
-    "04 / 04 — Padded Collar & Woven Laces",
+    "01 / 04 — Outsole",
+    "02 / 04 — Midsole",
+    "03 / 04 — Upper",
+    "04 / 04 — Laces & Tongue",
   ]
+  const hotspots = [
+    { id: 0, label: "01 OUTSOLE", left: "36%", top: "79%", panX: "12%", panY: "-18%" },
+    { id: 1, label: "02 MIDSOLE", left: "29%", top: "71%", panX: "16%", panY: "-12%" },
+    { id: 2, label: "03 UPPER", left: "38%", top: "52%", panX: "8%", panY: "-2%" },
+    { id: 3, label: "04 LACES & TONGUE", left: "55%", top: "38%", panX: "-4%", panY: "10%" },
+  ]
+  const activeHotspot = hotspots[stepIdx]
 
   const newestFirst = [...activeProducts].sort(
     (a: any, b: any) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
@@ -860,38 +902,205 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
                   <span style={{ color: "#e59a3c", fontWeight: 700 }}>{assemblyPct}% ASSEMBLED</span>
                 </div>
                 <div
+                  className="anatomy-stage"
                   onMouseMove={(e) => {
                     if (!tiltRef.current) return
                     const r = e.currentTarget.getBoundingClientRect()
                     const x = (e.clientX - r.left) / r.width - 0.5
                     const y = (e.clientY - r.top) / r.height - 0.5
-                    tiltRef.current.style.transform = `rotateY(${(x * 16).toFixed(1)}deg) rotateX(${(-y * 12).toFixed(1)}deg)`
+                    tiltRef.current.style.transform = `rotateY(${(x * 12).toFixed(1)}deg) rotateX(${(-y * 8).toFixed(1)}deg)`
                   }}
                   onMouseLeave={() => {
                     if (tiltRef.current) tiltRef.current.style.transform = "rotateY(0deg) rotateX(0deg)"
                   }}
-                  style={{ height: 280, display: "flex", alignItems: "center", justifyContent: "center", background: "#0d0d11", borderRadius: 14, perspective: 1100, overflow: "hidden" }}
                 >
-                  <div ref={tiltRef} style={{ width: "100%", maxWidth: 420, transition: "transform 0.18s ease-out" }}>
-                    <svg viewBox="0 0 520 320" style={{ width: "100%", height: "auto", overflow: "visible" }}>
-                      <ellipse cx="265" cy="272" rx="195" ry="18" fill="rgba(0,0,0,0.55)" />
-                      <g style={{ transform: `translateY(${(inv * 36).toFixed(1)}px)`, transition: "transform 0.14s linear" }}>
-                        <path d="M72 246 C125 256, 360 258, 452 242 C464 239, 468 249, 458 255 C390 270, 145 270, 68 258 C58 256, 62 245, 72 246 Z" fill="#18181f" stroke="#383842" strokeWidth="1.2" />
+                  <div ref={tiltRef} className="anatomy-stack">
+                    <svg viewBox="0 0 640 380" className="anatomy-svg" aria-label="Parts of a Shoe animated vector diagram">
+                      <defs>
+                        <radialGradient id="shoeFloorGlow" cx="50%" cy="50%" r="50%">
+                          <stop offset="0%" stopColor="#E5A93B" stopOpacity="0.22" />
+                          <stop offset="55%" stopColor="#8C2332" stopOpacity="0.12" />
+                          <stop offset="100%" stopColor="#0B090A" stopOpacity="0" />
+                        </radialGradient>
+                        <linearGradient id="outsoleGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                          <stop offset="0%" stopColor="#2b3445" />
+                          <stop offset="100%" stopColor="#1d2430" />
+                        </linearGradient>
+                        <linearGradient id="midsoleGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                          <stop offset="0%" stopColor="#ece6d8" />
+                          <stop offset="100%" stopColor="#cfc6b4" />
+                        </linearGradient>
+                        <linearGradient id="upperGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                          <stop offset="0%" stopColor="#7a1936" />
+                          <stop offset="100%" stopColor="#531024" />
+                        </linearGradient>
+                        <linearGradient id="upperOverlayGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                          <stop offset="0%" stopColor="#8e2141" />
+                          <stop offset="100%" stopColor="#4c0e20" />
+                        </linearGradient>
+                        <linearGradient id="goldStripeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                          <stop offset="0%" stopColor="#f4b243" />
+                          <stop offset="100%" stopColor="#d98924" />
+                        </linearGradient>
+                        <linearGradient id="tongueGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                          <stop offset="0%" stopColor="#5c1328" />
+                          <stop offset="100%" stopColor="#2b0c16" />
+                        </linearGradient>
+                      </defs>
+
+                      {/* Stage floor glow & concentric perspective rings */}
+                      <ellipse cx="320" cy="316" rx="235" ry="26" fill="url(#shoeFloorGlow)" />
+                      <ellipse cx="320" cy="316" rx="210" ry="19" fill="none" stroke="rgba(229,169,59,0.22)" strokeWidth="1" />
+                      <ellipse cx="320" cy="316" rx="150" ry="12" fill="none" stroke="rgba(229,169,59,0.14)" strokeWidth="0.9" />
+
+                      {/* Layer 1: Outsole */}
+                      <g
+                        className={`anatomy-svg-layer anatomy-svg-outsole${stepIdx === 0 ? " is-active" : ""}`}
+                        style={{ transform: `translateY(${(inv * 52).toFixed(1)}px)` }}
+                      >
+                        <path
+                          d="M112 276 C195 288, 435 289, 526 271 C538 269, 542 282, 530 289 C460 307, 185 308, 108 292 C98 289, 101 275, 112 276 Z"
+                          fill="url(#outsoleGrad)"
+                          stroke="#3b4559"
+                          strokeWidth="1.4"
+                        />
+                        <path
+                          d="M126 281 C215 291, 425 292, 514 277"
+                          fill="none"
+                          stroke="rgba(255,255,255,0.12)"
+                          strokeWidth="1"
+                        />
+                        {/* Tread lugs */}
+                        {[134, 168, 204, 242, 282, 324, 366, 408, 448, 486].map((lx) => (
+                          <rect key={lx} x={lx} y="294" width="18" height="5" rx="2" fill="#151a24" stroke="#30394b" strokeWidth="0.7" />
+                        ))}
                       </g>
-                      <g style={{ transform: `translate(${(inv * 14).toFixed(1)}px, ${(inv * 10).toFixed(1)}px)`, transition: "transform 0.14s linear" }}>
-                        <path d="M68 220 C125 227, 360 228, 454 214 C465 213, 469 235, 455 243 C360 258, 125 256, 70 246 C59 243, 58 220, 68 220 Z" fill="#e7dfd3" stroke="#d6ccbe" strokeWidth="1" />
+
+                      {/* Layer 2: Midsole */}
+                      <g
+                        className={`anatomy-svg-layer anatomy-svg-midsole${stepIdx === 1 ? " is-active" : ""}`}
+                        style={{ transform: `translateY(${(inv * 22).toFixed(1)}px)` }}
+                      >
+                        <path
+                          d="M106 244 C190 253, 440 254, 530 236 C542 234, 546 262, 528 272 C438 290, 195 289, 112 277 C99 275, 96 245, 106 244 Z"
+                          fill="url(#midsoleGrad)"
+                          stroke="#b8ae9c"
+                          strokeWidth="1.3"
+                        />
+                        <path
+                          d="M122 256 C210 264, 425 264, 520 248"
+                          fill="none"
+                          stroke="rgba(90,78,60,0.28)"
+                          strokeWidth="1.4"
+                        />
+                        <path
+                          d="M128 267 C210 274, 420 275, 514 261"
+                          fill="none"
+                          stroke="rgba(255,255,255,0.65)"
+                          strokeWidth="1.1"
+                        />
                       </g>
-                      <g style={{ transform: `translate(${(-inv * 16).toFixed(1)}px, ${(-inv * 34).toFixed(1)}px)`, transition: "transform 0.14s linear" }}>
-                        <path d="M72 220 C66 190, 74 142, 98 118 C120 132, 165 138, 205 112 C235 128, 285 150, 355 162 C412 172, 448 186, 456 214 C360 228, 125 227, 72 220 Z" fill="#741b3c" stroke="#b33666" strokeWidth="1" />
-                        <path d="M138 194 C195 198, 265 182, 338 158 C312 178, 245 207, 142 208 C132 208, 130 194, 138 194 Z" fill="#e59a3c" />
+
+                      {/* Layer 3: Upper */}
+                      <g
+                        className={`anatomy-svg-layer anatomy-svg-upper${stepIdx === 2 ? " is-active" : ""}`}
+                        style={{ transform: `translateY(${(inv * -18).toFixed(1)}px)` }}
+                      >
+                        {/* Main burgundy body */}
+                        <path
+                          d="M110 245 C102 204, 110 144, 144 116 C168 134, 212 140, 258 112 C292 132, 344 162, 420 176 C482 188, 522 206, 532 237 C440 255, 190 254, 110 245 Z"
+                          fill="url(#upperGrad)"
+                          stroke="#390917"
+                          strokeWidth="1.5"
+                        />
+                        {/* Heel counter overlay */}
+                        <path
+                          d="M110 244 C104 206, 112 162, 136 142 C158 164, 168 202, 170 247 Z"
+                          fill="url(#upperOverlayGrad)"
+                          stroke="#3a0a18"
+                          strokeWidth="1.1"
+                        />
+                        {/* Curved toe mudguard */}
+                        <path
+                          d="M412 248 C416 218, 434 198, 466 196 C502 195, 526 212, 532 237 C494 245, 452 248, 412 248 Z"
+                          fill="url(#upperOverlayGrad)"
+                          stroke="#3a0a18"
+                          strokeWidth="1.1"
+                        />
+                        {/* Dashed stitching lines */}
+                        <path
+                          d="M138 148 C158 168, 164 204, 166 244"
+                          fill="none"
+                          stroke="rgba(244,178,67,0.65)"
+                          strokeWidth="1.2"
+                          strokeDasharray="2.5 2.5"
+                        />
+                        <path
+                          d="M416 244 C420 220, 436 202, 468 200"
+                          fill="none"
+                          stroke="rgba(244,178,67,0.6)"
+                          strokeWidth="1.2"
+                          strokeDasharray="2.5 2.5"
+                        />
+                        {/* Perforated toe box */}
+                        {[
+                          [448, 224], [462, 220], [476, 222], [490, 226],
+                          [456, 232], [470, 230], [484, 233],
+                        ].map(([cx, cy]) => (
+                          <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="2" fill="#2b0812" opacity="0.8" />
+                        ))}
+                        {/* Sweeping warm-gold side stripe */}
+                        <path
+                          d="M188 214 C258 218, 338 198, 416 172 C384 198, 304 231, 190 231 C178 231, 176 214, 188 214 Z"
+                          fill="url(#goldStripeGrad)"
+                          stroke="#9e6215"
+                          strokeWidth="0.9"
+                        />
+                        <path
+                          d="M196 220 C260 223, 332 206, 396 184"
+                          fill="none"
+                          stroke="rgba(255,243,214,0.65)"
+                          strokeWidth="1.1"
+                        />
+                        {/* Eyelet row */}
+                        {[
+                          [266, 128], [288, 140], [310, 152], [332, 163],
+                        ].map(([cx, cy]) => (
+                          <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="4.2" fill="#18181f" stroke="#d98924" strokeWidth="1.2" />
+                        ))}
                       </g>
-                      <g style={{ transform: `translate(${(inv * 12).toFixed(1)}px, ${(-inv * 68).toFixed(1)}px)`, opacity: Math.min(1, 0.35 + p * 0.65), transition: "transform 0.14s linear, opacity 0.2s ease" }}>
-                        <path d="M192 118 C208 92, 232 82, 250 96 C258 104, 252 126, 236 138 Z" fill="#1c1c24" stroke="#e59a3c" strokeWidth="1.3" />
-                        <g stroke="#faf6f0" strokeWidth="4.5" strokeLinecap="round">
-                          <line x1="224" y1="117" x2="246" y2="132" />
-                          <line x1="244" y1="127" x2="266" y2="142" />
-                          <line x1="264" y1="137" x2="286" y2="152" />
-                          <line x1="284" y1="147" x2="306" y2="162" />
+
+                      {/* Layer 4: Tongue & Laces */}
+                      <g
+                        className={`anatomy-svg-layer anatomy-svg-laces${stepIdx === 3 ? " is-active" : ""}`}
+                        style={{ transform: `translateY(${(inv * -54).toFixed(1)}px)` }}
+                      >
+                        <path
+                          d="M236 122 C252 88, 282 76, 304 92 C314 102, 306 130, 286 146 Z"
+                          fill="url(#tongueGrad)"
+                          stroke="#d98924"
+                          strokeWidth="1.6"
+                        />
+                        <path
+                          d="M248 118 C260 96, 280 88, 294 98"
+                          fill="none"
+                          stroke="#f4b243"
+                          strokeWidth="1.1"
+                          strokeDasharray="2.5 2.5"
+                        />
+                        {/* Crisscross cream shoelaces */}
+                        <g strokeLinecap="round">
+                          {[
+                            [266, 126, 298, 140],
+                            [288, 138, 320, 152],
+                            [310, 150, 342, 163],
+                            [332, 161, 362, 173],
+                          ].map(([x1, y1, x2, y2]) => (
+                            <g key={`${x1}-${y1}`}>
+                              <line x1={x1} y1={y1 + 1.5} x2={x2} y2={y2 + 1.5} stroke="rgba(0,0,0,0.45)" strokeWidth="6.5" />
+                              <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="#f5f0e4" strokeWidth="5.2" />
+                            </g>
+                          ))}
                         </g>
                       </g>
                     </svg>
@@ -904,17 +1113,25 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
               </div>
             </div>
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               {[
                 ["01 / 04", "Outsole", "The bottom layer that touches the ground and provides grip."],
                 ["02 / 04", "Midsole", "The middle layer between the outsole and upper that adds cushioning."],
                 ["03 / 04", "Upper", "The main body of the shoe that covers and supports the foot."],
                 ["04 / 04", "Laces and Tongue", "Secures the shoe and helps adjust the fit."],
-              ].map(([num, title, desc]) => (
-                <article key={num} className="card" style={{ padding: 24, minHeight: 180 }}>
+              ].map(([num, title, desc], idx) => (
+                <article
+                  key={num}
+                  className={`card anatomy-card${stepIdx === idx ? " is-active" : ""}`}
+                  onClick={() => {
+                    manualRef.current = true
+                    setExploded(false)
+                    setAssemblyPct(idx === 3 ? 100 : Math.round((idx + 0.5) * 25))
+                  }}
+                >
                   <span className="badge">{num}</span>
-                  <h3 style={{ marginTop: 12 }}>{title}</h3>
-                  <p className="muted" style={{ marginTop: 8, lineHeight: 1.6 }}>{desc}</p>
+                  <h3 style={{ marginTop: 10 }}>{title}</h3>
+                  <p className="muted" style={{ marginTop: 6, marginBottom: 0, lineHeight: 1.55 }}>{desc}</p>
                 </article>
               ))}
             </div>
