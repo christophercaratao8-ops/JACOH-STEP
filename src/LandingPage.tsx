@@ -4,7 +4,19 @@ import { createPortal } from "react-dom"
 import { Link } from "react-router-dom"
 import { cardThumb } from "./cardThumbs"
 
-const BULBS = ["gold", "crimson", "warm"]
+const BULBS = ["gold", "warm", "crimson"]
+const WIRE_ARCHES = Array.from({ length: 8 }, (_, s) => {
+  const x0 = s * 180
+  const cx = x0 + 90
+  const x2 = (s + 1) * 180
+  return { x0, cx, x2 }
+})
+const WIRE_PATH = WIRE_ARCHES.map(
+  ({ x0, cx, x2 }, s) => `${s === 0 ? `M${x0} 2 ` : ""}Q${cx} 25 ${x2} 2`,
+).join(" ")
+const WIRE_HIGHLIGHT_PATH = WIRE_ARCHES.map(
+  ({ x0, cx, x2 }, s) => `${s === 0 ? `M${x0} 2.6 ` : ""}Q${cx} 25.6 ${x2} 2.6`,
+).join(" ")
 
 export function AuthPopup({ mode, onSwitchMode, onClose, app, Logo }: any) {
   const { data, signIn, navigate } = app
@@ -306,55 +318,168 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
   }, [loginOpen])
 
   const snowRef = useRef<HTMLCanvasElement | null>(null)
+  const heroCardRef = useRef<HTMLDivElement | null>(null)
   const anatomyRef = useRef<HTMLDivElement | null>(null)
   const tiltRef = useRef<HTMLDivElement | null>(null)
   const manualRef = useRef(false)
+
+  const canTiltHero = () => {
+    if (typeof window === "undefined") return false
+    if (window.innerWidth <= 760) return false
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false
+    if (window.matchMedia("(hover: none), (pointer: coarse)").matches) return false
+    return true
+  }
+
+  const onHeroPointerMove = (e: any) => {
+    const el = heroCardRef.current
+    if (!el || !canTiltHero()) return
+    const rect = el.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const nx = (e.clientX - rect.left) / rect.width - 0.5
+    const ny = (e.clientY - rect.top) / rect.height - 0.5
+    const maxDeg = 6
+    const ry = Math.max(-maxDeg, Math.min(maxDeg, nx * 2 * maxDeg))
+    const rx = Math.max(-maxDeg, Math.min(maxDeg, -ny * 2 * maxDeg))
+    el.style.setProperty("--hero-rx", `${rx.toFixed(2)}deg`)
+    el.style.setProperty("--hero-ry", `${ry.toFixed(2)}deg`)
+  }
+
+  const onHeroPointerLeave = () => {
+    const el = heroCardRef.current
+    if (!el) return
+    el.style.setProperty("--hero-rx", "0deg")
+    el.style.setProperty("--hero-ry", "0deg")
+  }
 
   useEffect(() => {
     const canvas = snowRef.current
     if (!canvas) return
     const ctx = canvas.getContext("2d")
     if (!ctx) return
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)")
+    const isMobile = () => window.innerWidth <= 760 || window.matchMedia("(pointer: coarse)").matches
+
     let w = (canvas.width = window.innerWidth)
     let h = (canvas.height = window.innerHeight)
-    const flakes = Array.from({ length: 55 }, () => ({
-      x: Math.random() * w,
-      y: Math.random() * h,
-      r: Math.random() * 2.2 + 0.8,
-      d: Math.random() * 0.7 + 0.35,
-      drift: Math.random() * 0.6 - 0.3,
-    }))
+
+    const buildFlakes = () => {
+      const compact = isMobile()
+      const distantCount = compact ? 22 : 36
+      const midCount = compact ? 14 : 26
+      const bokehCount = compact ? 0 : 8
+      const list: any[] = []
+      for (let i = 0; i < distantCount; i++) {
+        list.push({
+          layer: 0,
+          x: Math.random() * w,
+          y: Math.random() * h,
+          r: Math.random() * 0.7 + 0.65,
+          vy: Math.random() * 0.22 + 0.22,
+          vx: Math.random() * 0.24 - 0.12,
+          phase: Math.random() * Math.PI * 2,
+          amp: 0.12,
+          alpha: Math.random() * 0.12 + 0.22,
+        })
+      }
+      for (let i = 0; i < midCount; i++) {
+        list.push({
+          layer: 1,
+          x: Math.random() * w,
+          y: Math.random() * h,
+          r: Math.random() * 0.9 + 1.35,
+          vy: Math.random() * 0.35 + 0.48,
+          vx: Math.random() * 0.36 - 0.18,
+          phase: Math.random() * Math.PI * 2,
+          amp: 0.24,
+          alpha: Math.random() * 0.16 + 0.38,
+        })
+      }
+      for (let i = 0; i < bokehCount; i++) {
+        list.push({
+          layer: 2,
+          x: Math.random() * w,
+          y: Math.random() * h,
+          r: Math.random() * 2.4 + 3.8,
+          vy: Math.random() * 0.3 + 0.65,
+          vx: Math.random() * 0.4 - 0.2,
+          phase: Math.random() * Math.PI * 2,
+          amp: 0.35,
+          alpha: Math.random() * 0.06 + 0.1,
+        })
+      }
+      return list
+    }
+
+    let flakes = buildFlakes()
     const onResize = () => {
       w = canvas.width = window.innerWidth
       h = canvas.height = window.innerHeight
+      flakes = buildFlakes()
     }
     window.addEventListener("resize", onResize)
+
     let raf = 0
-    const draw = () => {
+    let tick = 0
+    const renderFrame = (animate: boolean) => {
       ctx.clearRect(0, 0, w, h)
-      if (snowEnabled) {
-        ctx.fillStyle = "rgba(255,255,255,0.55)"
-        ctx.beginPath()
-        for (const f of flakes) {
-          ctx.moveTo(f.x, f.y)
+      if (!snowEnabled) return
+      tick += 0.015
+
+      for (const f of flakes) {
+        if (f.layer === 2) {
+          const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r)
+          grad.addColorStop(0, `rgba(255,255,255,${f.alpha})`)
+          grad.addColorStop(0.55, `rgba(255,255,255,${(f.alpha * 0.45).toFixed(3)})`)
+          grad.addColorStop(1, "rgba(255,255,255,0)")
+          ctx.fillStyle = grad
+          ctx.beginPath()
           ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2)
-          f.y += f.d
-          f.x += f.drift
-          if (f.y > h) {
-            f.y = -4
+          ctx.fill()
+        } else {
+          ctx.fillStyle = `rgba(255,255,255,${f.alpha})`
+          ctx.beginPath()
+          ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2)
+          ctx.fill()
+        }
+
+        if (animate) {
+          f.y += f.vy
+          f.x += f.vx + Math.sin(tick + f.phase) * f.amp
+          if (f.y > h + f.r) {
+            f.y = -f.r - 2
             f.x = Math.random() * w
           }
-          if (f.x > w) f.x = 0
-          if (f.x < 0) f.x = w
+          if (f.x > w + f.r) f.x = -f.r
+          if (f.x < -f.r) f.x = w + f.r
         }
-        ctx.fill()
       }
+    }
+
+    const draw = () => {
+      if (reducedMotion.matches) {
+        renderFrame(false)
+        return
+      }
+      renderFrame(true)
       raf = requestAnimationFrame(draw)
     }
+
+    const onMotionChange = () => {
+      cancelAnimationFrame(raf)
+      if (reducedMotion.matches) {
+        renderFrame(false)
+      } else {
+        raf = requestAnimationFrame(draw)
+      }
+    }
+    reducedMotion.addEventListener?.("change", onMotionChange)
     raf = requestAnimationFrame(draw)
+
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener("resize", onResize)
+      reducedMotion.removeEventListener?.("change", onMotionChange)
     }
   }, [snowEnabled])
 
@@ -443,6 +568,7 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
     <div style={{ backgroundColor: "#0b0b0d", color: "#f3f4f6", minHeight: "100vh", overflowX: "clip", fontFamily: "'Inter', sans-serif" }}>
       <canvas
         ref={snowRef}
+        className="hero-snow-canvas"
         aria-hidden="true"
         style={{
           position: "fixed",
@@ -560,9 +686,47 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
           </nav>
         </div>
         <div className="fairy-lights-strip" aria-hidden="true">
-          {Array.from({ length: 26 }, (_, i) => (
-            <span key={i} className={`bulb ${BULBS[i % 3]}`} style={{ animationDelay: `${(i * 0.18).toFixed(2)}s` }} />
-          ))}
+          <svg
+            className="fairy-lights-wire"
+            viewBox="0 0 1440 28"
+            preserveAspectRatio="none"
+            fill="none"
+          >
+            <path
+              d={WIRE_PATH}
+              stroke="rgba(34, 28, 31, 0.96)"
+              strokeWidth="1.6"
+            />
+            <path
+              d={WIRE_HIGHLIGHT_PATH}
+              stroke="rgba(229, 169, 59, 0.18)"
+              strokeWidth="0.65"
+            />
+          </svg>
+          {Array.from({ length: 24 }, (_, i) => {
+            const scallop = Math.floor(i / 3)
+            const t = [0.22, 0.5, 0.78][i % 3]
+            const leftPct = ((scallop + t) / 8) * 100
+            const yPx = (1 - t) * (1 - t) * 2 + 2 * (1 - t) * t * 25 + t * t * 2
+            const dur = [3.7, 4.4, 5.2, 4.1][i % 4]
+            const delay = -((i * 0.65) % dur)
+            return (
+              <span
+                key={i}
+                className="fairy-bulb-node"
+                style={{ left: `${leftPct.toFixed(3)}%`, top: `${(yPx - 1).toFixed(2)}px` }}
+              >
+                <span className="fairy-bulb-socket" />
+                <span
+                  className={`bulb ${BULBS[i % 3]}`}
+                  style={{
+                    animationDuration: `${dur}s`,
+                    animationDelay: `${delay.toFixed(2)}s`,
+                  }}
+                />
+              </span>
+            )
+          })}
         </div>
       </header>
 
@@ -615,22 +779,29 @@ export default function LandingPage({ app, Logo, NotificationBell, money, produc
             const hp = slide === 0 ? heroProd : heroProd2
             const hb = brands.find((b: any) => b.id === hp.brandId)
             return (
-              <div className="card" style={{ padding: 20, maxWidth: 380, justifySelf: "center", width: "100%", borderColor: "rgba(229,154,60,0.3)" }}>
-                <Link to={`/shop/product/${hp.id}`}>
-                  <div style={{ aspectRatio: "4/3", overflow: "hidden", borderRadius: 12, background: "#101014" }}>
-                    {hp.images?.[0] && <img src={hp.images[0]} alt={hp.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />}
+              <div className="hero-showcase-perspective">
+                <div
+                  ref={heroCardRef}
+                  className="card hero-showcase-card"
+                  onPointerMove={onHeroPointerMove}
+                  onPointerLeave={onHeroPointerLeave}
+                >
+                  <Link to={`/shop/product/${hp.id}`}>
+                    <div className="hero-showcase-media">
+                      {hp.images?.[0] && <img src={hp.images[0]} alt={hp.name} />}
+                    </div>
+                  </Link>
+                  <div className="hero-showcase-meta" style={{ marginTop: 14, display: "flex", justifyContent: "space-between", alignItems: "end", gap: 8 }}>
+                    <div>
+                      <div className="muted" style={{ fontSize: 11, textTransform: "uppercase" }}>{hb?.name || org.name || "JACOH STEP"}</div>
+                      <h3 style={{ margin: "4px 0 0", color: "#fff" }}>{hp.name}</h3>
+                    </div>
+                    <strong style={{ color: "#E5A93B", fontSize: 18 }}>{money(productPrice(hp))}</strong>
                   </div>
-                </Link>
-                <div style={{ marginTop: 14, display: "flex", justifyContent: "space-between", alignItems: "end", gap: 8 }}>
-                  <div>
-                    <div className="muted" style={{ fontSize: 11, textTransform: "uppercase" }}>{hb?.name || org.name || "JACOH STEP"}</div>
-                    <h3 style={{ margin: "4px 0 0" }}>{hp.name}</h3>
-                  </div>
-                  <strong style={{ color: "#e59a3c", fontSize: 18 }}>{money(productPrice(hp))}</strong>
+                  <button type="button" className="btn primary hero-showcase-cta" onClick={() => handleQuickAdd(hp)}>
+                    Quick Add to Bag +
+                  </button>
                 </div>
-                <button type="button" className="btn primary" style={{ width: "100%", marginTop: 14 }} onClick={() => handleQuickAdd(hp)}>
-                  Quick Add to Bag +
-                </button>
               </div>
             )
           })()}
