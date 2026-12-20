@@ -1112,40 +1112,12 @@ export async function changeOrder(transactionId, action, user, reason, courier) 
   return data
 }
 export async function adjustStock(variantId, qtyDelta, note = "Manual adjustment") {
-  const orgId = activeOrgId || store.organization[0]?.id
-  const { data: v, error: vErr } = await supabase
-    .from("product_variants")
-    .select("id, sku, product_id")
-    .eq("id", variantId)
-    .eq("organization_id", orgId)
-    .single()
-  if (vErr) throw new Error(vErr.message)
-  if (Number(qtyDelta) > 0) {
-    const { data: prod } = await supabase
-      .from("products")
-      .select("cost_price")
-      .eq("id", v.product_id)
-      .maybeSingle()
-    const batchCode = `ADJ-${v.sku}-${Date.now().toString().slice(-6)}`
-    const { error: bErr } = await supabase.from("inventory_batches").insert({
-      organization_id: orgId,
-      variant_id: variantId,
-      batch_code: batchCode,
-      date_received: new Date().toISOString(),
-      initial_qty: Number(qtyDelta),
-      remaining_qty: Number(qtyDelta),
-      unit_cost: Number(prod?.cost_price || 0),
-    })
-    if (bErr) throw new Error(bErr.message)
-  }
-  const { error: mErr } = await supabase.from("stock_movements").insert({
-    organization_id: orgId,
-    variant_id: variantId,
-    type: "adjustment",
-    qty: Number(qtyDelta),
-    note,
+  const { error } = await supabase.rpc("adjust_stock", {
+    p_variant_id: variantId,
+    p_qty_delta: Number(qtyDelta),
+    p_reason: note || "Manual adjustment",
   })
-  if (mErr) throw new Error(mErr.message)
+  if (error) throw new Error(error.message)
   return true
 }
 
