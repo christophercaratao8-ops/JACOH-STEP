@@ -6839,11 +6839,18 @@ function StockOrdersPanel({ onSelect }) {
   const [supplier, setSupplier] = useState("")
   const [status, setStatus] = useState("")
   const today = new Date().toISOString().slice(0, 10)
-  const rows = data.stockOrders.filter(
-    (order) =>
-      (!supplier || order.supplierId === supplier) &&
-      (!status || order.status === status),
-  )
+  const rows = data.stockOrders
+    .filter(
+      (order) =>
+        (!supplier || order.supplierId === supplier) &&
+        (!status || order.status === status),
+    )
+    .sort((a, b) => {
+      const ta = a.dateOrdered ? new Date(a.dateOrdered).getTime() : 0
+      const tb = b.dateOrdered ? new Date(b.dateOrdered).getTime() : 0
+      if (tb !== ta) return tb - ta
+      return String(b.id || "").localeCompare(String(a.id || ""))
+    })
   const delayed = data.stockOrders.filter(
     (order) => order.expectedArrival < today && order.status !== "Received",
   ).length
