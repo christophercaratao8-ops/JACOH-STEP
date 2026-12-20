@@ -7507,22 +7507,29 @@ function StockReceivedPanel({ onSelect }) {
     to: "",
     size: "",
   })
-  const rows = data.stockReceived.filter((row) => {
-    const variant = data.productVariants.find(
-      (item) => item.id === row.variantId,
-    )
-    const product = data.products.find((item) => item.id === variant?.productId)
-    const day = row.dateReceived.slice(0, 10)
-    return (
-      (product?.name + " " + variant?.sku)
-        .toLowerCase()
-        .includes(filters.search.toLowerCase()) &&
-      (!filters.supplier || row.supplierId === filters.supplier) &&
-      (!filters.from || day >= filters.from) &&
-      (!filters.to || day <= filters.to) &&
-      (!filters.size || variant?.size === +filters.size)
-    )
-  })
+  const rows = data.stockReceived
+    .filter((row) => {
+      const variant = data.productVariants.find(
+        (item) => item.id === row.variantId,
+      )
+      const product = data.products.find((item) => item.id === variant?.productId)
+      const day = (row.dateReceived || "").slice(0, 10)
+      return (
+        (product?.name + " " + variant?.sku)
+          .toLowerCase()
+          .includes(filters.search.toLowerCase()) &&
+        (!filters.supplier || row.supplierId === filters.supplier) &&
+        (!filters.from || day >= filters.from) &&
+        (!filters.to || day <= filters.to) &&
+        (!filters.size || variant?.size === +filters.size)
+      )
+    })
+    .sort((a, b) => {
+      const ta = a.dateReceived ? new Date(a.dateReceived).getTime() : 0
+      const tb = b.dateReceived ? new Date(b.dateReceived).getTime() : 0
+      if (tb !== ta) return tb - ta
+      return String(b.id || "").localeCompare(String(a.id || ""))
+    })
   return (
     <>
       <div className="toolbar">
